@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools import r1017_firecracker_coldboot_qa as core
 from tools import r1020_firecracker_systemd_coldboot_qa as systemd
 
-GUEST_SCRIPT_SHA256 = "bfc75e0356d8c7ce82471f77b84cf7b941c27cc51a6711c9638530b43c4e8a02"
+GUEST_SCRIPT_SHA256 = "5996756e75ebea6c14dd08f20aed3feefcfc2a57b94d4380dc3c3efdff9ace51"
 MARKERS = (
     "R1021_BOOT1_NATIVE_UNIT_UPDATED_WITHOUT_RECEIPT",
     "R1021_BOOT2_NATIVE_RESTORED_FORWARD_COMMIT_CUT",
