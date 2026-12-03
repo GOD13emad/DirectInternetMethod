@@ -30,6 +30,7 @@ class IsolatedColdBootContracts(unittest.TestCase):
     def test_only_ephemeral_offline_vm_and_no_host_mount(self):
         s = HOST.read_text(encoding="utf-8")
         self.assertIn('os.access("/dev/kvm", os.R_OK | os.W_OK)', s)
+        self.assertIn('os.geteuid() == 0', s)
         self.assertIn('tempfile.TemporaryDirectory(', s)
         self.assertIn('dir="/var/tmp"', s)
         self.assertIn('"is_read_only": False', s)
@@ -38,7 +39,13 @@ class IsolatedColdBootContracts(unittest.TestCase):
         self.assertNotIn("shell=True", s)
         self.assertNotIn("tar.extractall", s)
         self.assertNotIn("os.system(", s)
-        self.assertNotIn("subprocess.Popen(", s)
+        self.assertIn("subprocess.Popen(", s)
+        self.assertIn('child.kill()', s)
+        self.assertIn('child.wait(timeout=5)', s)
+        self.assertIn('if code != -signal.SIGKILL:', s)
+        self.assertIn('R1018_GUEST_READY_FOR_HOST_FORCED_TERMINATION', s)
+        self.assertIn('"hardware_power_cut_tested": False', s)
+        self.assertIn('vmm_process_sigkill_after_guest_fsync', s)
         self.assertIn("R1017_GUEST_SOURCE_NOT_CLEAN", s)
         self.assertIn("R1017_OFFICIAL_ASSET_SHA_DRIFT", s)
 
@@ -63,6 +70,18 @@ class IsolatedColdBootContracts(unittest.TestCase):
                 '"hardware_power_cut_tested": False',
                 '"same_vm_in_guest_reboot_tested": False'):
             self.assertIn(flag, h)
+
+    def test_abrupt_mode_requires_same_three_pinned_kernel_phases(self):
+        h=HOST.read_text("utf-8")
+        self.assertIn('parser.add_argument("--abrupt-vm-exit"', h)
+        self.assertIn('R1018_VM_FORCED_EXIT_CODE_NOT_SIGKILL', h)
+        self.assertIn('R1018_GUEST_FSYNC_BOUNDARY_NOT_REACHED', h)
+        self.assertIn('R1018_GUEST_EXITED_BEFORE_FORCED_BOUNDARY', h)
+        self.assertIn('R1018_GUEST_INIT_REBOOT_SOURCE_DRIFT', h)
+        self.assertIn('PASS_THREE_LINUX_KVM_FORCED_VMM_EXITS_CODE_ONLY', h)
+        self.assertIn('not args.abrupt_vm_exit', h)
+        self.assertIn('R1017_FINAL_DURABLE_PHASE_OR_AUTHORITY_DRIFT', h)
+        self.assertIn('R1017_OWNER_DATA_CHANGED', h)
 
     def test_official_archive_extract_is_exact_member_only(self):
         member = (

@@ -14,6 +14,8 @@ import os
 from pathlib import Path
 import platform
 import re
+import signal
+import time
 import shutil
 import subprocess
 import sys
@@ -138,15 +140,54 @@ def firecracker_binary(archive: Path, scratch: Path) -> Path:
     return path
 
 
+def abruptly_terminate_after_guest_fsync(fc: Path, cfg: Path, scratch: Path,
+                                          marker: str, index: int) -> str:
+    """Kill only the owned Firecracker process after exact guest sync marker.
+
+    The guest itself fsyncs its journal and calls sync before the sentinel.
+    This models VMM process exit, NOT interruption of physical disk power.
+    """
+    logpath = scratch / f"r1018-forced-exit-boot{index}.log"
+    with logpath.open("w", encoding="utf-8") as output:
+        child = subprocess.Popen(
+            [str(fc), "--no-api", "--config-file", str(cfg)],
+            cwd=scratch, stdout=output, stderr=subprocess.STDOUT)
+        try:
+            for _ in range(400):
+                output.flush()
+                log = logpath.read_text("utf-8", errors="replace")
+                if all(token in log for token in (
+                        marker, "R1018_GUEST_READY_FOR_HOST_FORCED_TERMINATION",
+                        "R1017_GUEST_PHASE_SUCCESS native_os_authorized=false",
+                        "R1017_GUEST_INIT_PYTHON_EXIT=0")):
+                    break
+                if child.poll() is not None:
+                    raise RuntimeError("R1018_GUEST_EXITED_BEFORE_FORCED_BOUNDARY")
+                time.sleep(0.1)
+            else:
+                raise RuntimeError("R1018_GUEST_FSYNC_BOUNDARY_NOT_REACHED")
+        finally:
+            if child.poll() is None:
+                child.kill()
+            code = child.wait(timeout=5)
+        if code != -signal.SIGKILL:
+            raise RuntimeError("R1018_VM_FORCED_EXIT_CODE_NOT_SIGKILL")
+        output.flush()
+    return logpath.read_text("utf-8", errors="replace")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--firecracker-tgz", type=Path, required=True)
     parser.add_argument("--kernel", type=Path, required=True)
     parser.add_argument("--expected-source-sha", required=True)
+    parser.add_argument("--abrupt-vm-exit", action="store_true",
+                        help="Model host VMM SIGKILL after guest fsync, not power cut")
     args = parser.parse_args()
     source = Path(__file__).resolve().parents[1]
     if (os.name != "posix" or platform.system() != "Linux"
             or platform.machine() != "x86_64"
+            or os.geteuid() == 0
             or not os.access("/dev/kvm", os.R_OK | os.W_OK)):
         raise RuntimeError("R1017_LINUX_X86_64_KVM_CURRENT_USER_REQUIRED")
     version = command(["git", "-C", str(source), "rev-parse", "HEAD"]).strip()
@@ -173,6 +214,15 @@ def main() -> int:
         scratch = Path(tmp)
         guest = scratch / "guestroot"
         guest_tree(guest, source)
+        if args.abrupt_vm_exit:
+            init = guest / "init"
+            before = init.read_text("utf-8")
+            anchor = "/bin/busybox reboot -f" + chr(10)
+            if before.count(anchor) != 1:
+                raise RuntimeError("R1018_GUEST_INIT_REBOOT_SOURCE_DRIFT")
+            init.write_text(before.replace(anchor,
+                "/bin/busybox echo R1018_GUEST_READY_FOR_HOST_FORCED_TERMINATION" +
+                chr(10) + "/bin/busybox sleep 3600" + chr(10)), encoding="utf-8")
         disk = scratch / "guest.ext4"
         with disk.open("xb") as file:
             file.truncate(256 << 20)
@@ -201,13 +251,19 @@ def main() -> int:
                        encoding="utf-8")
         boots = []
         for index, marker in enumerate(EXPECTED_BOOT_MARKERS, start=1):
-            log = command([str(fc), "--no-api", "--config-file", str(cfg)],
-                          cwd=scratch, timeout=75)
-            for required in ("Run /init as init process", "EXT4-fs (vda)",
-                             "R1017_LINUX_GUEST_KERNEL_STARTED",
-                             "R1017_GUEST_PHASE_SUCCESS native_os_authorized=false",
-                             "R1017_GUEST_INIT_PYTHON_EXIT=0", marker,
-                             "Firecracker exiting successfully"):
+            log = (abruptly_terminate_after_guest_fsync(
+                fc, cfg, scratch, marker, index) if args.abrupt_vm_exit
+                else command([str(fc), "--no-api", "--config-file", str(cfg)],
+                             cwd=scratch, timeout=75))
+            required_tokens = (
+                "Run /init as init process", "EXT4-fs (vda)",
+                "R1017_LINUX_GUEST_KERNEL_STARTED",
+                "R1017_GUEST_PHASE_SUCCESS native_os_authorized=false",
+                "R1017_GUEST_INIT_PYTHON_EXIT=0", marker,
+                ("R1018_GUEST_READY_FOR_HOST_FORCED_TERMINATION"
+                 if args.abrupt_vm_exit else "Firecracker exiting successfully"),
+            )
+            for required in required_tokens:
                 if required not in log:
                     raise RuntimeError(
                         f"R1017_REAL_GUEST_BOOT_{index}_FAILED:{required}:"
@@ -226,7 +282,9 @@ def main() -> int:
             raise RuntimeError("R1017_OWNER_DATA_CHANGED")
         receipt = {
             "schema": 1,
-            "status": "PASS_THREE_LINUX_KVM_COLD_BOOTS_CODE_ONLY",
+            "status": ("PASS_THREE_LINUX_KVM_FORCED_VMM_EXITS_CODE_ONLY"
+                       if args.abrupt_vm_exit else
+                       "PASS_THREE_LINUX_KVM_COLD_BOOTS_CODE_ONLY"),
             "source": version,
             "firecracker": FIRECRACKER_VERSION,
             "firecracker_archive_sha256": FIRECRACKER_ARCHIVE_SHA256,
@@ -240,6 +298,8 @@ def main() -> int:
             "native_rollback_accepted": False,
             "hardware_power_cut_tested": False,
             "same_vm_in_guest_reboot_tested": False,
+            "vmm_process_sigkill_after_guest_fsync": args.abrupt_vm_exit,
+            "guest_clean_shutdown": not args.abrupt_vm_exit,
         }
         print(json.dumps(receipt, sort_keys=True))
     return 0
