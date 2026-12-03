@@ -311,10 +311,34 @@ allowed_status={
   "1.5.7":("PRIVATE_WINDOWS_V157_SOURCE_CANDIDATE_UNPUBLISHED_UNPROVEN","1.5.4"),
 }
 current=release_meta.get("version")
-check("manifest_version", current in allowed_status
-      and manifest.get("version")==current
-      and release_meta.get("status")==allowed_status[current][0]
-      and release_meta.get("previousAccepted",{}).get("version")==allowed_status[current][1])
+if sys.argv[1:] == []:
+    check("manifest_version", current in allowed_status
+          and manifest.get("version")==current
+          and release_meta.get("status")==allowed_status[current][0]
+          and release_meta.get("previousAccepted",{}).get("version")==allowed_status[current][1])
+elif len(sys.argv)==3 and sys.argv[1]=="--forward-version":
+    sys.path.insert(0,str(R))
+    from installer_engine.engine import version, read_package, hash_file
+    from installer_engine.native_plan import windows_scoped_plan
+    wanted=sys.argv[2]
+    runtime=W/"engine-runtime"
+    runtime_pin=hash_file(runtime/"manifest.json")
+    runtime_doc=read_package(runtime,runtime_pin,"windows-x86_64")
+    plan=windows_scoped_plan(manifest)
+    actual={x["file"]:(x["bytes"],x["sha256"].lower()) for x in manifest["files"]
+            if x["scope"]=="privileged" and x["file"].startswith("engine/")}
+    expected={"engine/payload/"+x["path"]:(x["bytes"],x["sha256"].lower())
+              for x in runtime_doc["files"]}
+    expected["engine/manifest.json"]=((runtime/"manifest.json").stat().st_size,runtime_pin)
+    check("manifest_version", version(wanted)>version("1.5.7")
+          and current==wanted==plan.version==runtime_doc["version"]
+          and release_meta.get("status")=="PRIVATE_FORWARD_ENGINE_BUILD_UNPUBLISHED_UNPROVEN"
+          and release_meta.get("previousAccepted",{}).get("version")=="1.5.4"
+          and release_meta.get("publication",{}).get("publishedAt") is None)
+    check("forward_runtime_exact_protected_inventory",actual==expected
+          and not any(s=="user" and f.startswith("engine/") for s,f in files))
+else:
+    raise SystemExit("WINDOWS_CONTRACT_UNKNOWN_ACTION_REFUSED")
 
 check("manifest_direct_update", manifest.get("directUpdate",{}).get("userUacRequired") is False and "SHA256SUMS.txt" in manifest.get("directUpdate",{}).get("integrity",""))
 check("manifest_native_exe", ("user","app/DirectInternetMethod.exe") in files)

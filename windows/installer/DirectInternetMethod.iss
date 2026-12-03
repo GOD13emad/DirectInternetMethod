@@ -1,5 +1,12 @@
 #define MyAppName "Direct Internet Method"
-#define MyAppVersion "1.5.7"
+#ifdef DIMForwardVersion
+  #ifndef DIMForwardManifestSHA
+    #error Forward build requires the exact shared-preflight manifest SHA256
+  #endif
+  #define MyAppVersion DIMForwardVersion
+#else
+  #define MyAppVersion "1.5.7"
+#endif
 #define MyAppPublisher "Direct Internet Method"
 #define MyAppExeName "DirectInternetMethod.exe"
 
@@ -11,7 +18,11 @@ AppVersion={#MyAppVersion}
 ; Inno otherwise appends "version 1.5.7" by default, causing false native
 ; readiness rejection after an otherwise successful installer transaction.
 UninstallDisplayName={#MyAppName}
+#ifdef DIMForwardVersion
+VersionInfoVersion={#MyAppVersion}.0
+#else
 VersionInfoVersion=1.5.7.0
+#endif
 AppPublisher={#MyAppPublisher}
 DefaultDirName={localappdata}\Programs\DirectInternetMethod
 UsePreviousAppDir=yes
@@ -23,7 +34,11 @@ UninstallLogMode=overwrite
 DefaultGroupName=Direct Internet Method
 DisableProgramGroupPage=yes
 OutputDir=..\..\delivery
+#ifdef DIMForwardVersion
+OutputBaseFilename=DirectInternetMethod_{#MyAppVersion}_Windows_Setup
+#else
 OutputBaseFilename=DirectInternetMethod_1.5.7_Windows_Setup
+#endif
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
@@ -41,6 +56,9 @@ RestartApplications=no
 Name: "{commonappdata}\DirectInternetMethod\UserConfig"; Permissions: users-modify
 
 [Files]
+#ifdef DIMForwardVersion
+#include "ForwardEngineFiles.inc"
+#endif
 Source: "..\app\DirectInternetMethod.exe"; DestDir: "{app}\app"; Flags: ignoreversion notimestamp
 Source: "..\app\DirectInternetMethod.ico"; DestDir: "{app}\app"; Flags: ignoreversion notimestamp
 Source: "..\app\Status.ps1"; DestDir: "{app}\app"; Flags: ignoreversion notimestamp
@@ -452,6 +470,20 @@ begin
     Result := 'A different Windows service named ctrld already exists. Direct Internet Method will not overwrite it.';
     exit;
   end;
+#ifdef DIMForwardVersion
+  // Only check metadata here; never execute Python/onefile from elevated temp.
+  try
+    ExtractTemporaryFile('dim-forward-manifest.json');
+    if UpperCase(GetSHA256OfFile(ExpandConstant('{tmp}\dim-forward-manifest.json'))) <> UpperCase('{#DIMForwardManifestSHA}') then
+    begin
+      Result := 'Shared native manifest preflight digest mismatch.';
+      exit;
+    end;
+  except
+    Result := 'Shared native manifest preflight unavailable.';
+    exit;
+  end;
+#endif
   StopCtrldServiceIfOwned();
   StopServiceIfPresent();
   Result := '';

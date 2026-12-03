@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 import hashlib,json,pathlib,sys
 R=pathlib.Path(__file__).resolve().parent.parent
-if sys.argv[1:] not in ([], ["--check-scoped-plan"]):
+forward_pin = None
+if len(sys.argv) == 3 and sys.argv[1] == "--forward-runtime-sha256":
+ forward_pin = sys.argv[2]
+elif sys.argv[1:] not in ([], ["--check-scoped-plan"]):
  raise SystemExit("WINDOWS_MANIFEST_UNKNOWN_ACTION_REFUSED")
 sys.path.insert(0,str(R))
 from installer_engine.native_plan import windows_scoped_plan
@@ -49,13 +52,34 @@ for p in sorted(x for x in vendor.rglob("*") if x.is_file()):
     rel=p.relative_to(W).as_posix()
     dst="runtime/pwsh/"+p.relative_to(vendor).as_posix()
     FILES.append(("privileged",rel,dst))
+release=json.loads((W/"RELEASE.json").read_text(encoding="utf-8-sig"))
+if forward_pin is not None:
+ from installer_engine.engine import read_package, version, require
+ runtime = W/"engine-runtime"
+ require(version(release["version"]) > version("1.5.7"), "FORWARD_VERSION_REQUIRED")
+ doc = read_package(runtime, forward_pin, "windows-x86_64")
+ require(doc["version"] == release["version"], "FORWARD_RUNTIME_VERSION_DRIFT")
+ names = {row["path"] for row in doc["files"]}
+ require("dim-universal-engine.exe" in names and
+         any(n.startswith("_internal/") and n.endswith(".dll") for n in names),
+         "FORWARD_RUNTIME_ONEDIR_REQUIRED")
+ FILES.append(("privileged", "engine-runtime/manifest.json", "engine/manifest.json"))
+ for row in doc["files"]:
+  name = row["path"]
+  FILES.append(("privileged", "engine-runtime/payload/"+name, "engine/payload/"+name))
+elif release["version"] != "1.5.7":
+ raise SystemExit("FORWARD_RUNTIME_PIN_REQUIRED")
 def h(p): return hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest().upper()
 rows=[]
 for scope,src,dst in FILES:
  p=W/src
  if not p.is_file(): raise SystemExit("MISSING:"+src)
  rows.append({"scope":scope,"file":dst,"source":src,"bytes":p.stat().st_size,"sha256":h(p)})
-release=json.loads((W/"RELEASE.json").read_text(encoding="utf-8-sig"))
+if forward_pin is not None:
+ expected = {"engine/payload/"+x["path"]:(x["bytes"],x["sha256"].lower()) for x in doc["files"]}
+ expected["engine/manifest.json"] = ((runtime/"manifest.json").stat().st_size,forward_pin.lower())
+ actual = {x["file"]:(x["bytes"],x["sha256"].lower()) for x in rows if x["scope"]=="privileged" and x["file"].startswith("engine/")}
+ require(actual == expected,"FORWARD_RUNTIME_PINNED_INVENTORY_DRIFT")
 m={
  "schema":2,
  "product":"Direct Internet Method",

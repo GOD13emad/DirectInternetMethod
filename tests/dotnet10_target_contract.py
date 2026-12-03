@@ -63,7 +63,7 @@ def negative_first():
 def main():
     negative_first()
     ci=CI.read_text("utf-8")
-    expected_dotnet_jobs = 6 if CURRENT=="1.5.7" else (2 if CURRENT in ("1.5.5-rc1","1.5.6") else 1)
+    expected_dotnet_jobs = 7 if CURRENT=="1.5.7" else (2 if CURRENT in ("1.5.5-rc1","1.5.6") else 1)
     assert ci.count("dotnet-version: '10.0.x'")==expected_dotnet_jobs,"SDK_10_JOB_PIN_COUNT"
     if CURRENT=="1.5.7":
         assert ci.count("  windows-r980-real-postinstall-failure:")==1, "R980_VM_JOB_ONE_ONLY"
