@@ -80,6 +80,26 @@ internal static class Probe
         Denied(() => NativeInstalledEngine.VerifySourcePlan(missing,Sha(missing),v,Sha(raw),raw.Length,members));
         var changed=Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(plan).Replace("engine/payload/_internal/python.dll","engine/payload/other.dll"));
         Denied(() => NativeInstalledEngine.VerifySourcePlan(changed,Sha(changed),v,Sha(raw),raw.Length,members));
+        // The child's result is a read-only observation, never authorization.
+        string Receipt(bool authorized=false, int count=4) => JsonSerializer.Serialize(new {
+            status="READONLY_NATIVE_SOURCE_PLAN_NOT_AUTHORIZED", platform="windows-x86_64",
+            version="1.5.8", source_kind="INSTALLED_SCOPES_NEED_INNO_SCM",
+            source_manifest_sha256=Sha(plan).ToLowerInvariant(), layout_sha256=(string?)null,
+            scope_files=new {privileged=count,user=1},
+            scope_pins=new[]{
+                new{name="privileged",manifest_sha256=new string('a',64)},
+                new{name="user",manifest_sha256=new string('b',64)}},
+            native_installation_accepted=authorized, publisher_authenticated=false,
+            source_payload_verified=false, privileged_broker_implemented=false});
+        var response=Receipt();
+        NativeInstalledEngine.VerifyPreflightResult(response,v,Sha(plan),4,1);
+        Denied(() => NativeInstalledEngine.VerifyPreflightResult(Receipt(true),v,Sha(plan),4,1));
+        Denied(() => NativeInstalledEngine.VerifyPreflightResult(Receipt(false,3),v,Sha(plan),4,1));
+        Denied(() => NativeInstalledEngine.VerifyPreflightResult(response,v,new string('0',64),4,1));
+        Denied(() => NativeInstalledEngine.VerifyPreflightResult(response,new Version(1,5,9),Sha(plan),4,1));
+        Denied(() => NativeInstalledEngine.VerifyPreflightResult(response.Replace("NOT_AUTHORIZED","AUTHORIZED"),v,Sha(plan),4,1));
+        Denied(() => NativeInstalledEngine.VerifyPreflightResult(response.Replace(new string('a',64),new string('A',64)),v,Sha(plan),4,1));
+        Denied(() => NativeInstalledEngine.VerifyPreflightResult(new string('x',8193),v,Sha(plan),4,1));
         var one=Manifest(member);
         Denied(() => NativeInstalledEngine.ReadManifest(one,Sha(one),v));
         // Hosted TEMP can use a DOS short-name alias or mixed separators.
@@ -95,7 +115,19 @@ internal static class Probe
             Denied(() => File.OpenWrite(file).Dispose());
         }
         Denied(() => NativeInnoCompletionReceipt.OpenHeldRuntimeMember(file,2).Dispose());
+        var second=Path.Combine(root,"synthetic-second.bin");
+        File.WriteAllBytes(second,new byte[]{2});
+        using (var lease=new NativeInstalledEngine.RuntimeReadLease())
+        {
+            Need(lease.Open(file,1).ReadByte()==1);
+            Need(lease.Open(second,1).ReadByte()==2);
+            Denied(() => File.OpenWrite(file).Dispose());
+            Denied(() => File.OpenWrite(second).Dispose());
+            Denied(() => File.Delete(second));
+        }
         File.WriteAllBytes(file,Array.Empty<byte>());
+        File.Delete(second);
+        Need(!File.Exists(second));
         using (var held=NativeInnoCompletionReceipt.OpenHeldRuntimeMember(file,0))
             Need(held.Length==0);
         Denied(() => NativeInnoCompletionReceipt.OpenHeldRuntimeMember(file,1,bounded:true).Dispose());
@@ -133,9 +165,27 @@ class RuntimeCleanup(unittest.TestCase):
         self.assertLess(marker,inno.index("  StopCtrldServiceIfOwned();",marker))
         native=(SERVICE/"NativeInstalledEngine.cs").read_text("utf-8-sig")
         self.assertIn('Path.Combine(root, "engine-plan")',native)
-        self.assertIn("VerifyProtectedSourcePlan(root, installed, pin, raw.Length, rows)",native)
-        self.assertIn("OpenHeldRuntimeMember(pinPath, 64)",native)
-        self.assertIn("OpenHeldRuntimeMember(manifest, 1 << 21, bounded: true)",native)
+        self.assertIn("VerifyProtectedSourcePlan(root, installed, pin, raw.Length, rows, lease)",native)
+        self.assertIn("lease.Open(pinPath, 64)",native)
+        self.assertIn("lease.Open(manifest, 1 << 21, bounded: true)",native)
+
+    def test_only_fixed_readonly_invocation_with_verified_live_lease(self):
+        native=(SERVICE/"NativeInstalledEngine.cs").read_text("utf-8-sig")
+        body=native.split("internal static int VerifyForCleanup(",1)[1].split(
+            "internal sealed class RuntimeReadLease",1)[0]
+        self.assertLess(body.index("using var lease"),body.index("Walk(payload)"))
+        self.assertLess(body.index("Runtime members missing."),body.index("RunReadOnlyPreflight(payload"))
+        self.assertIn("lease.Open(path, row.Bytes)",body)
+        run=native.split("private static void RunReadOnlyPreflight(",1)[1].split(
+            "private static async Task<string>",1)[0]
+        self.assertIn("identity.IsSystem",run)
+        self.assertIn("UseShellExecute = false",run)
+        self.assertIn("psi.Environment.Clear()",run)
+        self.assertIn('"native-preflight", "--platform", "windows-x86_64"',run)
+        self.assertIn('Path.Combine(payload, "dim-universal-engine.exe")',run)
+        self.assertIn("VerifyPreflightResult(stdout.Result",run)
+        self.assertNotIn('"--accepted"',run)
+        self.assertNotIn('"--root"',run)
 
     @unittest.skipUnless(os.name=="nt","Win32 handle/ACL behavior")
     def test_actual_compiled_runtime_verifier(self):

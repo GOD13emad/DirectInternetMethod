@@ -569,7 +569,11 @@ internal static class Program
                 // Forward builds must verify the installed runtime against
                 // the independent compile-time pin before retiring evidence.
                 var runtimeCount = NativeInstalledEngine.VerifyForCleanup(CurrentVersion, AppContext.BaseDirectory);
-                if (runtimeCount > 0) Log($"installed-runtime-integrity-verified:{runtimeCount}");
+                if (runtimeCount > 0)
+                {
+                    Log($"installed-runtime-integrity-verified:{runtimeCount}");
+                    Log("installed-common-preflight-readonly-verified");
+                }
                 NativeUpdateCleanupJournal.RequireSafeStageAfterCommit(cleanupCommitted, File.Exists(stage));
                 if (File.Exists(stage))
                 {

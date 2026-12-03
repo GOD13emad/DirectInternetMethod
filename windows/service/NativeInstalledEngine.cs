@@ -1,4 +1,7 @@
+using System.Diagnostics;
 using System.Reflection;
+using System.Security.Principal;
+using System.Text;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -139,9 +142,10 @@ internal static class NativeInstalledEngine
             throw new InvalidDataException("Installed source plan runtime members missing.");
     }
 
-    private static void VerifyProtectedSourcePlan(string root, Version version,
+    private static (string Path, string Pin, int Privileged, int User) VerifyProtectedSourcePlan(string root, Version version,
                                                    string runtimePin, int runtimeManifestBytes,
-                                                   IReadOnlyDictionary<string, Member> members)
+                                                   IReadOnlyDictionary<string, Member> members,
+                                                   RuntimeReadLease lease)
     {
         var directory = Path.Combine(root, "engine-plan");
         RequireDirectory(directory);
@@ -153,14 +157,29 @@ internal static class NativeInstalledEngine
             throw new InvalidDataException("Installed source plan inventory mismatch.");
         RequireFile(manifest);
         RequireFile(pinPath);
-        using var heldPin = NativeInnoCompletionReceipt.OpenHeldRuntimeMember(pinPath, 64);
-        using var heldPlan = NativeInnoCompletionReceipt.OpenHeldRuntimeMember(manifest, 1 << 21, bounded: true);
+        var heldPin = lease.Open(pinPath, 64);
+        var heldPlan = lease.Open(manifest, 1 << 21, bounded: true);
         var pinBytes = new byte[64];
         heldPin.ReadExactly(pinBytes);
         var pin = System.Text.Encoding.ASCII.GetString(pinBytes);
         var raw = new byte[(int)heldPlan.Length];
         heldPlan.ReadExactly(raw);
         VerifySourcePlan(raw, pin, version, runtimePin, runtimeManifestBytes, members);
+        using var parsed = JsonDocument.Parse(raw);
+        var privileged = 0;
+        var user = 0;
+        foreach (var row in parsed.RootElement.GetProperty("files").EnumerateArray())
+        {
+            switch (row.GetProperty("scope").GetString())
+            {
+                case "privileged": privileged++; break;
+                case "user": user++; break;
+                default: throw new InvalidDataException("Installed source plan scope invalid.");
+            }
+        }
+        if (privileged == 0 || user == 0)
+            throw new InvalidDataException("Installed source plan requires both scopes.");
+        return (manifest, pin, privileged, user);
     }
 
     internal static int VerifyForCleanup(Version installed, string serviceDirectory)
@@ -179,11 +198,12 @@ internal static class NativeInstalledEngine
             !roots.Contains(payload, StringComparer.Ordinal))
             throw new InvalidDataException("Runtime root inventory mismatch.");
         RequireFile(manifest);
-        using var heldManifest = NativeInnoCompletionReceipt.OpenHeldRuntimeMember(manifest, 1 << 21, bounded: true);
+        using var lease = new RuntimeReadLease();
+        var heldManifest = lease.Open(manifest, 1 << 21, bounded: true);
         var raw = new byte[(int)heldManifest.Length];
         heldManifest.ReadExactly(raw);
         var rows = ReadManifest(raw, pin, installed);
-        VerifyProtectedSourcePlan(root, installed, pin, raw.Length, rows);
+        var plan = VerifyProtectedSourcePlan(root, installed, pin, raw.Length, rows, lease);
         var remaining = new HashSet<string>(rows.Keys, StringComparer.OrdinalIgnoreCase);
         var directories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var name in rows.Keys)
@@ -199,6 +219,11 @@ internal static class NativeInstalledEngine
         Walk(payload);
         if (remaining.Count != 0 || directories.Count != 0)
             throw new InvalidDataException("Runtime members missing.");
+        // The fixed read-only command is the only engine operation reachable
+        // here. All validated files stay read-shared, denying write/delete,
+        // until the child exits. No caller-supplied executable or action.
+        RunReadOnlyPreflight(payload, plan.Path, plan.Pin, installed,
+                             plan.Privileged, plan.User);
         return rows.Count;
 
         void Walk(string dir)
@@ -221,12 +246,147 @@ internal static class NativeInstalledEngine
                     !name.Equals(row.Path, StringComparison.Ordinal))
                     throw new InvalidDataException("Runtime foreign member.");
                 RequireFile(path);
-                using var held = NativeInnoCompletionReceipt.OpenHeldRuntimeMember(path, row.Bytes);
+                var held = lease.Open(path, row.Bytes);
                 if (held.Length != row.Bytes ||
                     !Convert.ToHexString(SHA256.HashData(held)).Equals(row.Sha256, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("Runtime member digest mismatch.");
             }
         }
+    }
+
+    // Ordinary-user exclusion also depends on the checked protected
+    // ancestry. This is not a defense against an already privileged writer.
+    internal sealed class RuntimeReadLease : IDisposable
+    {
+        private readonly List<FileStream> held = new();
+        internal FileStream Open(string path, int bytes, bool bounded = false)
+        {
+            var stream = NativeInnoCompletionReceipt.OpenHeldRuntimeMember(path, bytes, bounded);
+            held.Add(stream);
+            return stream;
+        }
+        public void Dispose()
+        {
+            for (var i = held.Count - 1; i >= 0; i--) held[i].Dispose();
+            held.Clear();
+        }
+    }
+
+    internal static void VerifyPreflightResult(string output, Version version,
+                                               string pin, int privileged, int user)
+    {
+        if (output.Length is < 1 or > 8192)
+            throw new InvalidDataException("Installed common preflight output bound.");
+        using var doc = JsonDocument.Parse(output);
+        var root = doc.RootElement;
+        Keys(root, "status", "platform", "version", "source_kind",
+            "source_manifest_sha256", "layout_sha256", "scope_files", "scope_pins",
+            "native_installation_accepted", "publisher_authenticated",
+            "source_payload_verified", "privileged_broker_implemented");
+        if (root.GetProperty("status").GetString() != "READONLY_NATIVE_SOURCE_PLAN_NOT_AUTHORIZED" ||
+            root.GetProperty("platform").GetString() != "windows-x86_64" ||
+            root.GetProperty("version").GetString() != version.ToString(3) ||
+            root.GetProperty("source_kind").GetString() != "INSTALLED_SCOPES_NEED_INNO_SCM" ||
+            root.GetProperty("source_manifest_sha256").GetString() != pin.ToLowerInvariant() ||
+            root.GetProperty("layout_sha256").ValueKind != JsonValueKind.Null ||
+            new[] { "native_installation_accepted", "publisher_authenticated",
+                    "source_payload_verified", "privileged_broker_implemented" }
+                .Any(name => root.GetProperty(name).ValueKind != JsonValueKind.False))
+            throw new InvalidDataException("Installed common preflight identity invalid.");
+        var counts = root.GetProperty("scope_files");
+        Keys(counts, "privileged", "user");
+        if (privileged < 1 || user < 1 ||
+            counts.GetProperty("privileged").GetInt32() != privileged ||
+            counts.GetProperty("user").GetInt32() != user)
+            throw new InvalidDataException("Installed common preflight count drift.");
+        var pins = root.GetProperty("scope_pins");
+        if (pins.GetArrayLength() != 2)
+            throw new InvalidDataException("Installed common preflight scope pins invalid.");
+        var names = new[] { "privileged", "user" };
+        for (var i = 0; i < names.Length; i++)
+        {
+            var row = pins[i];
+            Keys(row, "name", "manifest_sha256");
+            var digest = row.GetProperty("manifest_sha256").GetString();
+            if (row.GetProperty("name").GetString() != names[i] ||
+                !NativeInnoCompletionReceipt.Hex64(digest) ||
+                digest != digest!.ToLowerInvariant())
+                throw new InvalidDataException("Installed common preflight scope pin invalid.");
+        }
+    }
+
+    // No shell, PATH search, arbitrary caller arguments, or user profile.
+    // Called only after protected-root, identity and byte checks above.
+    private static void RunReadOnlyPreflight(string payload, string manifest,
+                                             string pin, Version version,
+                                             int privileged, int user)
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        if (!identity.IsSystem)
+            throw new UnauthorizedAccessException("Installed common preflight requires native service identity.");
+        var windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        var system = Environment.SystemDirectory;
+        RequireDirectory(windows);
+        RequireDirectory(system);
+        var executable = Path.Combine(payload, "dim-universal-engine.exe");
+        var psi = new ProcessStartInfo(executable)
+        {
+            UseShellExecute = false, CreateNoWindow = true,
+            WorkingDirectory = payload,
+            RedirectStandardInput = true, RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
+        };
+        psi.Environment.Clear();
+        psi.Environment["SystemRoot"] = windows;
+        psi.Environment["WINDIR"] = windows;
+        psi.Environment["PATH"] = system;
+        psi.Environment["TEMP"] = payload;
+        psi.Environment["TMP"] = payload;
+        psi.Environment["PYTHONDONTWRITEBYTECODE"] = "1";
+        foreach (var arg in new[] { "native-preflight", "--platform", "windows-x86_64",
+                                    "--source-manifest", manifest,
+                                    "--expected-manifest-sha256", pin })
+            psi.ArgumentList.Add(arg);
+        using var child = Process.Start(psi)
+            ?? throw new IOException("Installed common preflight could not start.");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        try
+        {
+            child.StandardInput.Close();
+            var stdout = ReadBoundedAsync(child.StandardOutput, timeout.Token);
+            var stderr = ReadBoundedAsync(child.StandardError, timeout.Token);
+            Task.WhenAll(child.WaitForExitAsync(timeout.Token), stdout, stderr)
+                .GetAwaiter().GetResult();
+            if (child.ExitCode != 0 || stderr.Result.Length != 0)
+                throw new InvalidDataException("Installed common preflight refused.");
+            VerifyPreflightResult(stdout.Result, version, pin, privileged, user);
+        }
+        finally
+        {
+            // Fixed onedir preflight should not spawn children. On a timeout,
+            // terminate the invocation; do not advance native cleanup.
+            if (!child.HasExited)
+            {
+                child.Kill(entireProcessTree: true);
+                if (!child.WaitForExit(5000))
+                    throw new IOException("Installed common preflight did not terminate.");
+            }
+        }
+    }
+
+    private static async Task<string> ReadBoundedAsync(StreamReader reader, CancellationToken ct)
+    {
+        var result = new StringBuilder();
+        var buffer = new char[1024];
+        int count;
+        while ((count = await reader.ReadAsync(buffer.AsMemory(), ct)) != 0)
+        {
+            if (result.Length + count > 8192)
+                throw new InvalidDataException("Installed common preflight stream bound.");
+            result.Append(buffer, 0, count);
+        }
+        return result.ToString();
     }
 
     private static void RequireDirectory(string path)
