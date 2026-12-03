@@ -47,7 +47,7 @@ def fixture_plan(platform="linux-x86_64", release="1.5.7"):
 def fixture_contract(plan=None, action="upgrade"):
     plan = plan or fixture_plan()
     roles = {"code": "protected", "user": "user",
-             "privileged": "protected"}
+             "privileged": "protected", "protected": "protected"}
     rows = sorted(
         ({"name": name, "manifest_sha256": pin_manifest(doc)}
          for name, doc in plan.scopes), key=lambda r: r["name"])
@@ -148,6 +148,20 @@ class BrokerIntentNoPrivilegeTests(unittest.TestCase):
         policy["scopes"][0]["role"] = "user"
         with self.assertRaisesRegex(EngineError, "BROKER_EXACT_ONE_PROTECTED_ONE_USER"):
             evaluate(plan, policy, request)
+
+    def test_pinned_native_scope_roles_cannot_be_swapped(self):
+        for platform in ("linux-x86_64", "windows-x86_64"):
+            for protected_name in ("privileged", "protected", "code"):
+                with self.subTest(platform=platform, protected_name=protected_name):
+                    plan = NativePlan(PRODUCT, "1.5.7", platform,
+                        "PINNED_CODE_LAYOUT_REQUIRES_TRUSTED_NATIVE_ADAPTER",
+                        ((protected_name, fixture_manifest(protected_name, platform)),
+                         ("user", fixture_manifest("user", platform))))
+                    _, policy, request, _, _ = fixture_contract(plan)
+                    for row in policy["scopes"]:
+                        row["role"] = "protected" if row["name"] == "user" else "user"
+                    with self.assertRaisesRegex(EngineError, "BROKER_SCOPE_ROLE_NAME_DRIFT"):
+                        evaluate(plan, policy, request)
 
     def test_scope_hash_drift_between_plan_and_request_is_rejected(self):
         plan, policy, request, pb, rb = fixture_contract()

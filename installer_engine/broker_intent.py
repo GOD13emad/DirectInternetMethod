@@ -174,6 +174,14 @@ def compare_pinned_policy_intent(
                 (c["name"], c["manifest_sha256"].lower())
                 for a, b, c in zip(trusted, requested, derived)),
             "BROKER_POLICY_REQUEST_PLAN_SCOPE_PIN_DRIFT")
+    # Native scope identities are not interchangeable. Even a correctly
+    # pinned policy must not label owner files as protected code or vice
+    # versa. Retain the two historical fixture aliases without granting
+    # them OS authority; the real package compiler uses privileged/user.
+    roles = {"privileged": "protected", "protected": "protected",
+             "code": "protected", "user": "user"}
+    require(all(roles.get(row["name"]) == row["role"] for row in trusted),
+            "BROKER_SCOPE_ROLE_NAME_DRIFT")
     return {
         "status": BROKER_STATUS,
         "platform": plan.platform,
