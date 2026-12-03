@@ -40,7 +40,8 @@ STOP_PHASES = ("stopped-rollback-required", "complete")
 
 
 def terminate_owned_vmm_after_guest_sync(
-        binary: Path, config: Path, scratch: Path, boot: int, marker: str) -> str:
+        binary: Path, config: Path, scratch: Path, boot: int, marker: str,
+        success: str) -> str:
     """Model the guest VMM exiting abruptly after native + code durable sync.
 
     The guest's OS-backed native systemd unit is written and verified before
@@ -167,7 +168,7 @@ def run(source: Path, fc_archive: Path, kernel: Path, rootfs: Path,
             try:
                 serial = (
                     terminate_owned_vmm_after_guest_sync(
-                        firecracker, cfg_path, scratch, boot, marker)
+                        firecracker, cfg_path, scratch, boot, marker, success)
                     if abrupt_vm_exit else
                     core.command(
                         [str(firecracker), "--no-api", "--config-file", str(cfg_path)],
