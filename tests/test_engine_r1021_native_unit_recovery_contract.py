@@ -100,6 +100,10 @@ class R1021Contract(unittest.TestCase):
         self.assertIn('"publisher_authenticated": False', r)
         self.assertIn('"os_native_systemd_unit_changed_and_restored": True', r)
         self.assertIn("R1021_NATIVE_UNINSTALL_LEFT_UNIT_FILE", r)
+        self.assertIn("File not found by ext2_lookup", r)
+        self.assertIn("observed.stderr.splitlines()", r)
+        self.assertIn("observed.stdout.strip()", r)
+        self.assertIn("observed.returncode != 0", r)
 
     def test_unprivileged_host_rejects_direct_native_guest_invoke(self):
         if sys.platform == "linux" and getattr(__import__("os"), "geteuid")() == 0:

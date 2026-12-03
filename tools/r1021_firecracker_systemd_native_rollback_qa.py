@@ -145,11 +145,24 @@ def run(source: Path, fc_archive: Path, kernel: Path, rootfs: Path,
              "cat /state/owner-code/data/owner-settings.txt", str(disk)])
         if owner.encode() != core.EXPECTED_OWNER_DATA:
             raise RuntimeError("R1021_OWNER_DATA_CHANGED")
-        leftover = core.command(
-            ["debugfs", "-R", "stat /etc/systemd/system/dim-r1021-native-fixture.service",
-             str(disk)])
-        if "File not found" not in leftover and "not found" not in leftover:
-            raise RuntimeError("R1021_NATIVE_UNINSTALL_LEFT_UNIT_FILE")
+        # debugfs reports ENOENT on STDERR (often exit 0), not STDOUT.
+        # Fail closed on any other diagnostic, present inode, or IO failure.
+        observed = subprocess.run(
+            ["debugfs", "-R",
+             "stat /etc/systemd/system/dim-r1021-native-fixture.service",
+             str(disk)], capture_output=True, text=True, timeout=15)
+        exact_missing = (
+            "/etc/systemd/system/dim-r1021-native-fixture.service: "
+            "File not found by ext2_lookup"
+        )
+        errors = observed.stderr.splitlines()
+        if (observed.returncode != 0 or observed.stdout.strip() or
+                len(errors) != 2 or not errors[0].startswith("debugfs ") or
+                errors[1].strip() != exact_missing):
+            raise RuntimeError(
+                "R1021_NATIVE_UNINSTALL_LEFT_UNIT_FILE_OR_BAD_EXT4_STATE:" +
+                repr((observed.returncode, observed.stdout[-400:],
+                      observed.stderr[-400:])))
         return {
             "schema": 1,
             "status": "PASS_REAL_SYSTEMD_NATIVE_UNIT_AND_COMMON_CODE_RECOVERY_FIXTURE",
