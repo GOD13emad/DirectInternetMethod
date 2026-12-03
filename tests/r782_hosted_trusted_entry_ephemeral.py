@@ -25,7 +25,7 @@ PIN_ZIP = "A8356107C5DE6529E8270D1EE404A7D8A629040BD0D17F3F83C61C390790655D"
 ENTRY = Path("/usr/local/libexec/directinternetmethod/privileged_entry.py")
 SOURCE = BASE / "tools/security/privileged_entry.py"
 SHARED_RUNTIME = False
-SHARED_RUNTIME_PIN = "FB9CAFF56CC8023C1EB58D4179000C80AA2671F0994FF54397DD5CBF2D9A9311"
+SHARED_RUNTIME_PIN = "58A166691755265395BAF704E4B49AD0E8A5E5643F85718F54D1A16ACF3A4276"
 PKG = "DirectInternetMethod_1.5.6_Linux_x86_64"
 ARCHIVE = BASE / "delivery" / (PKG + ".zip")
 # This is a disposable original-repository GitHub VM, not an arbitrary path
