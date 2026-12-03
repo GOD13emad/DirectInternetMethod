@@ -18,6 +18,13 @@ from tests.test_engine_scoped_layout import _static_assignment
 
 
 class TrustedRuntimeCandidate(unittest.TestCase):
+    def test_layout_checkout_preserves_exact_independent_pin(self):
+        attributes = (ROOT / ".gitattributes").read_text("utf-8").splitlines()
+        self.assertIn("linux/native_layout.json text eol=lf", attributes)
+        layout = (ROOT / "linux/native_layout.json").read_bytes()
+        self.assertNotIn(b"\r", layout)
+        self.assertEqual(hashlib.sha256(layout).hexdigest(), LAYOUT_PIN)
+
     def test_exact_deterministic_archive_and_no_clobber(self):
         blob = candidate_bytes()
         self.assertEqual(blob, candidate_bytes())

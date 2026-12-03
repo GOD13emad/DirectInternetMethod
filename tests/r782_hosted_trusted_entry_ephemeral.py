@@ -8,6 +8,7 @@ VM, NOT native Polkit authentication acceptance.
 """
 from __future__ import annotations
 import hashlib
+import importlib
 import importlib.util
 import os
 from pathlib import Path
@@ -23,6 +24,8 @@ PIN_ENTRY = "D0181C15C54B90A3B6E03FBFBE32148341037AB60CF4D6788B6A72140304340F"
 PIN_ZIP = "A8356107C5DE6529E8270D1EE404A7D8A629040BD0D17F3F83C61C390790655D"
 ENTRY = Path("/usr/local/libexec/directinternetmethod/privileged_entry.py")
 SOURCE = BASE / "tools/security/privileged_entry.py"
+SHARED_RUNTIME = False
+SHARED_RUNTIME_PIN = "0000DA9B4D6B3240BE5713DB436B9263C175C506375D7AF8878A9FAD225B93BB"
 PKG = "DirectInternetMethod_1.5.6_Linux_x86_64"
 ARCHIVE = BASE / "delivery" / (PKG + ".zip")
 # This is a disposable original-repository GitHub VM, not an arbitrary path
@@ -53,12 +56,19 @@ def guard():
          "REVIEW_ONLY_BRANCH_AND_EXACT_COMMIT")
     # Historical pins are preserved; this reviewed feature candidate has
     # its own independently checked frozen package and bootstrap digest.
-    global PIN_ENTRY, PIN_ZIP, PKG, ARCHIVE
+    global PIN_ENTRY, PIN_ZIP, PKG, ARCHIVE, SOURCE, SHARED_RUNTIME
+    mode = e.get("R1005_SHARED_RUNTIME", "false")
+    need(mode in ("false", "true"), "SHARED_RUNTIME_MODE")
+    SHARED_RUNTIME = mode == "true"
+    need(not SHARED_RUNTIME or reviewed, "SHARED_RUNTIME_REVIEWED_DISPATCH_ONLY")
     if reviewed:
         PIN_ENTRY = "452D7BF28865A376B25EA7B87BDDCD73BA66A406BE1C90B6A45B7AD09F5ACBA4"
         PIN_ZIP = "298C4D3B9AE5C8B0709EDFFCAE665FB66A84A47BBDB2564E4E92356903738FCD"
         PKG = "DirectInternetMethod_1.5.7_Linux_x86_64"
         ARCHIVE = BASE / "delivery" / (PKG + ".zip")
+        if SHARED_RUNTIME:
+            SOURCE = BASE / "delivery/r1005-shared-bootstrap/privileged_entry.py"
+            PIN_ENTRY = SHARED_RUNTIME_PIN
     need(e.get("GITHUB_WORKSPACE") == str(EXPECTED_WORKSPACE) and
          BASE == EXPECTED_WORKSPACE and BASE.is_dir(),
          "WORKSPACE_NOT_OWNED")
@@ -394,12 +404,47 @@ def main():
         created_upper = trusted_provision()
         parent_created = True
         os.environ["PKEXEC_UID"] = str(uid)  # SIMULATION; no native auth conclusion
-        spec = importlib.util.spec_from_file_location("reviewed_root_entry", ENTRY)
-        assert spec and spec.loader
-        helper = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(helper)
-        helper.check_trusted_entry()
+        if SHARED_RUNTIME:
+            # The protected archive has already been independently pinned,
+            # copied without overwrite, and checked for exact root ownership.
+            # Import only from that archive for fixture-only direct observations.
+            # The REAL isolated CLI checks its own path in each native invocation.
+            need("dim_trusted_bootstrap" not in sys.modules and
+                 "installer_engine" not in sys.modules, "SHARED_RUNTIME_IMPORT_FRESH")
+            sys.path.insert(0, str(ENTRY))
+            helper = importlib.import_module("dim_trusted_bootstrap")
+            need(helper.__file__ == str(ENTRY) + "/dim_trusted_bootstrap.py",
+                 "SHARED_RUNTIME_IMPORTED_FROM_PROTECTED_ARCHIVE")
+        else:
+            spec = importlib.util.spec_from_file_location("reviewed_root_entry", ENTRY)
+            assert spec and spec.loader
+            helper = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(helper)
+            helper.check_trusted_entry()
         scratch, package = package_fixture(temp, uid)
+        if SHARED_RUNTIME:
+            # Prove the installed archive's shared compiler participates in
+            # the real root custody read, rather than only testing the CLI shell.
+            owned = temp / "dim-shared-negative"
+            owned.mkdir(mode=0o700)
+            old_pin = helper.EMBEDDED_LAYOUT_SHA
+            try:
+                helper.EMBEDDED_LAYOUT_SHA = "0" * 64
+                try:
+                    helper.freeze_package(package, owned, uid)
+                except helper.AdmissionError as exc:
+                    need("SHARED_PREFLIGHT:LAYOUT_PIN_MISMATCH" in str(exc),
+                         "SHARED_RUNTIME_WRONG_LAYOUT_ERROR")
+                else:
+                    raise RuntimeError("SHARED_RUNTIME_PREFLIGHT_NOT_ENFORCED")
+                need(not list(owned.iterdir()), "SHARED_RUNTIME_NEGATIVE_WROTE_STAGE")
+            finally:
+                helper.EMBEDDED_LAYOUT_SHA = old_pin
+                owned.rmdir()
+            from installer_engine import native_handoff
+            need(native_handoff.__file__ == str(ENTRY) + "/installer_engine/native_handoff.py",
+                 "SHARED_RUNTIME_COMPILER_IMPORTED_FROM_PROTECTED_ARCHIVE")
+            print("R1005_ROOT_ARCHIVE_SHARED_PREFLIGHT_FAIL_CLOSED_PASS")
         native_root_snapshot(helper, package, uid, temp)
         original_manifest = (package / "PACKAGE_MANIFEST.json").read_bytes()
         reject_drifted_manifest(package, uid)
@@ -407,6 +452,8 @@ def main():
         if os.environ.get("GITHUB_REF") == "refs/heads/feature/universal-install-engine":
             (package / "PACKAGE_MANIFEST.json").write_bytes(original_manifest)
             reviewed_fresh_lifecycle(package, uid, helper)
+            if SHARED_RUNTIME:
+                print("R1005_REAL_ROOT_SHARED_RUNTIME_FRESH_LIFECYCLE_PASS")
     finally:
         if scratch is not None:
             need(scratch.parent == temp and scratch.name == "dim-r782-exact-reviewed-fixture",

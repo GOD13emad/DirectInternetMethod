@@ -63,6 +63,11 @@ on:
         required: false
         type: string
         default: ''
+      linux_shared_runtime:
+        description: 'Use the exact reviewed shared-engine bootstrap in the disposable Linux VM'
+        required: false
+        type: boolean
+        default: false
       linux_bootstrap_candidate_sha:
         description: 'Exact reviewed feature HEAD for isolated Linux bootstrap and lifecycle QA (no release)'
         required: false
@@ -706,6 +711,7 @@ jobs:
     if: github.repository == 'GOD13emad/DirectInternetMethod' && (((github.event_name == 'workflow_dispatch' || github.event_name == 'push') && github.ref == 'refs/heads/prep/r803-forward-156-native-gates') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/feature/universal-install-engine' && inputs.linux_bootstrap_candidate_sha != '' && inputs.linux_bootstrap_candidate_sha == github.sha))
     env:
       R962_EXPECTED_SHA: ${{ inputs.linux_bootstrap_candidate_sha }}
+      R1005_SHARED_RUNTIME: ${{ inputs.linux_shared_runtime && 'true' || 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -728,6 +734,14 @@ jobs:
           else
           printf '%s  %s\n' 'D0181C15C54B90A3B6E03FBFBE32148341037AB60CF4D6788B6A72140304340F' 'tools/security/privileged_entry.py' | sha256sum --check --status
           fi
+      - name: Build and verify exact shared bootstrap before root provisioning
+        if: inputs.linux_shared_runtime && github.ref == 'refs/heads/feature/universal-install-engine' && github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$R962_EXPECTED_SHA" = "$GITHUB_SHA"
+          python3 -B tools/build_linux_trusted_runtime.py --output delivery/r1005-shared-bootstrap
+          printf '%s  %s\n' '0000da9b4d6b3240be5713db436b9263c175c506375d7af8878a9fad225b93bb' 'delivery/r1005-shared-bootstrap/privileged_entry.py' | sha256sum --check
       - name: Install standard desktop prerequisites on disposable reviewed VM
         if: github.ref == 'refs/heads/feature/universal-install-engine' && github.event_name == 'workflow_dispatch'
         shell: bash
@@ -740,10 +754,10 @@ jobs:
         run: |
           set -euo pipefail
           # Test only; PKEXEC_UID simulated. Reviewed feature runs native install/remove without starting product units.
-          sudo -n /usr/bin/env CI=true GITHUB_ACTIONS=true GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_REF="$GITHUB_REF" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" R962_EXPECTED_SHA="$R962_EXPECTED_SHA" GITHUB_SHA="$GITHUB_SHA" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" RUNNER_TEMP="$RUNNER_TEMP" /usr/bin/python3 -B tests/r782_hosted_trusted_entry_ephemeral.py
+          sudo -n /usr/bin/env CI=true GITHUB_ACTIONS=true GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_REF="$GITHUB_REF" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" R962_EXPECTED_SHA="$R962_EXPECTED_SHA" R1005_SHARED_RUNTIME="$R1005_SHARED_RUNTIME" GITHUB_SHA="$GITHUB_SHA" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" RUNNER_TEMP="$RUNNER_TEMP" /usr/bin/python3 -B tests/r782_hosted_trusted_entry_ephemeral.py
 
       - name: Retain the exact tested administrator-local Linux delivery candidate
-        if: github.ref == 'refs/heads/feature/universal-install-engine' && github.event_name == 'workflow_dispatch'
+        if: github.ref == 'refs/heads/feature/universal-install-engine' && github.event_name == 'workflow_dispatch' && !inputs.linux_shared_runtime
         shell: bash
         run: |
           set -euo pipefail
@@ -757,11 +771,22 @@ jobs:
           printf '%s\n' "$GITHUB_SHA" > SOURCE_COMMIT.txt
           echo "R965_CANDIDATE_DIR=$candidate" >> "$GITHUB_ENV"
       - name: Upload tested Linux candidate (QA only, no release)
-        if: github.ref == 'refs/heads/feature/universal-install-engine' && github.event_name == 'workflow_dispatch'
+        if: github.ref == 'refs/heads/feature/universal-install-engine' && github.event_name == 'workflow_dispatch' && !inputs.linux_shared_runtime
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: linux-v157-reviewed-bootstrap-${{ github.run_id }}
           path: ${{ env.R965_CANDIDATE_DIR }}
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload exact tested shared-runtime QA candidate
+        if: inputs.linux_shared_runtime && github.ref == 'refs/heads/feature/universal-install-engine' && github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: linux-v157-shared-bootstrap-qa-${{ github.run_id }}
+          path: |
+            delivery/r1005-shared-bootstrap/
+            delivery/DirectInternetMethod_1.5.7_Linux_x86_64.zip
           if-no-files-found: error
           retention-days: 7
 
