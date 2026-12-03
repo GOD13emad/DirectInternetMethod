@@ -315,6 +315,28 @@ class UniversalFixtureInstaller:
                 "version": doc["new"],
                 "native_product_installation_accepted": False}
 
+    def _require_native_preimage_restored(self, doc: dict) -> None:
+        """R1024: enforce the SAME full normalized native preimage AFTER resume.
+
+        A restored native receipt and an observed version alone do not prove
+        the original service running/stopped, enablement, mode, or registration
+        state was reinstated. Each adapter MUST make snapshot() deterministic
+        for semantically equivalent native states. The native writer's trust,
+        publisher approval and OS authorization remain separate open gates.
+        Never retire the durable journal if this comparison fails.
+        """
+        raw = base64.b64decode(doc["preimage_b64"].encode("ascii"),
+                               validate=True)
+        require(0 < len(raw) <= MAX_SNAPSHOT and
+                hashlib.sha256(raw).hexdigest() == doc["preimage_sha256"],
+                "UNIVERSAL_NATIVE_PREIMAGE_RECORD_INVALID")
+        now = self.adapter.snapshot()
+        require(type(now) is bytes and
+                0 < len(now) <= MAX_SNAPSHOT and
+                now == raw and
+                hashlib.sha256(now).hexdigest() == doc["preimage_sha256"],
+                "UNIVERSAL_NATIVE_PREIMAGE_NOT_RESTORED")
+
     @_serialized
     def abort(self) -> dict:
         return self._abort_locked()
@@ -356,6 +378,7 @@ class UniversalFixtureInstaller:
                 "UNIVERSAL_NATIVE_RESTORE_HEALTH_NOT_VERIFIED")
         require(self.adapter.observed_version() == doc["old"],
                 "UNIVERSAL_NATIVE_RESTORED_VERSION_CHANGED")
+        self._require_native_preimage_restored(doc)
         if before_remove is not None:
             before_remove("aborted_synthetic")
         self._remove()
@@ -480,6 +503,7 @@ class UniversalFixtureInstaller:
                 "UNIVERSAL_NATIVE_RESTORE_HEALTH_NOT_VERIFIED")
         require(self.adapter.observed_version() == doc["old"],
                 "UNIVERSAL_NATIVE_RESTORED_VERSION_CHANGED")
+        self._require_native_preimage_restored(doc)
         if before_remove is not None:
             before_remove("aborted_synthetic")
         self._remove()

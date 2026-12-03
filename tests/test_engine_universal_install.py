@@ -761,6 +761,63 @@ raise RuntimeError("CHILD_DID_NOT_HARD_EXIT")
         self.assertFalse(self.core.journal.exists())
         self.assertFalse(self.core.code.path.exists())
 
+    def test_r1024_native_restoration_receipt_cannot_hide_extra_registry_state(self):
+        # The adapter is malicious/buggy: old VERSION and a valid fixture
+        # restored receipt are present, but native registration has a new
+        # foreign attribute that was never in the captured preimage.
+        self.cycle("1.5.6")
+        original = self.adapter.snapshot()
+        self.core.begin(self.sources("1.5.7"))
+        self.core.activate()
+        original_resume = self.adapter.resume_restored
+
+        def resume_with_undeclared_native_drift(old, intent):
+            original_resume(old, intent)
+            self.adapter.path.write_text(
+                json.dumps({"schema": 1, "version": old,
+                            "untracked_native_change": "must-not-accept"}),
+                encoding="utf-8")
+        self.adapter.resume_restored = resume_with_undeclared_native_drift
+        with self.assertRaisesRegex(
+                EngineError, "UNIVERSAL_NATIVE_PREIMAGE_NOT_RESTORED"):
+            self.new_engine().abort()
+        self.assertEqual(self.core._load()["phase"], "restoring-native")
+        self.assertTrue(self.core.journal.exists())
+        self.assertEqual(set(self.state().values()), {"1.5.6"})
+        self.adapter.path.write_bytes(original)
+        self.adapter.resume_restored = original_resume
+        self.assertEqual(self.new_engine().recover()["version"], "1.5.6")
+        self.assertFalse(self.core.journal.exists())
+        self.assertEqual(self.adapter.snapshot(), original)
+
+    def test_r1024_uninstall_restoration_must_reinstate_full_native_preimage(self):
+        self.cycle("1.5.6")
+        original = self.adapter.snapshot()
+        self.adapter.complete_on_apply = False
+        self.core.begin_uninstall()
+        self.core.apply_uninstall()
+        original_resume = self.adapter.resume_restored
+
+        def resume_with_old_version_but_wrong_native_metadata(old, intent):
+            original_resume(old, intent)
+            self.adapter.path.write_text(
+                json.dumps({"schema": 1, "version": old,
+                            "service_disabled": True}), encoding="utf-8")
+        self.adapter.resume_restored = (
+            resume_with_old_version_but_wrong_native_metadata)
+        with self.assertRaisesRegex(
+                EngineError, "UNIVERSAL_NATIVE_PREIMAGE_NOT_RESTORED"):
+            self.new_engine().abort_uninstall()
+        self.assertEqual(
+            self.core._load()["phase"], "uninstall-restoring-native")
+        self.assertTrue(self.core.journal.exists())
+        self.assertEqual(set(self.state().values()), {"1.5.6"})
+        self.adapter.path.write_bytes(original)
+        self.adapter.resume_restored = original_resume
+        self.assertEqual(self.new_engine().recover()["version"], "1.5.6")
+        self.assertEqual(self.adapter.snapshot(), original)
+        self.assertFalse(self.core.journal.exists())
+
     def test_native_failure_with_new_registration_must_rollback_not_commit(self):
         self.cycle("1.5.6")
         old_bytes = self.adapter.snapshot()
