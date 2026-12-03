@@ -103,6 +103,40 @@ def main() -> None:
         invoke(binary, home, "universal-selftest", platform,
                "--root", str(home / "foreign-install-path"), fail=True)
         assert not (home / "foreign-install-path").exists()
+        # Cross-language metadata preflight on the same standalone binary.
+        # Native OS/publisher trust is not established by this fixture.
+        source_doc = {"schema": 1, "product": "Direct Internet Method",
+                      "platform": platform, "version": "1.5.7",
+                      "files": [{"file": name, "bytes": 1, "sha256": sha(b"x")}
+                                for name in ("app/user.bin", "bin/protected.bin")]}
+        layout_args = ()
+        if os.name == "nt":
+            source_doc["schema"] = 2
+            source_doc.pop("platform")
+            for row, scope in zip(source_doc["files"], ("user", "privileged")):
+                row.update(scope=scope, source=row["file"])
+        else:
+            layout_doc = {k: v for k, v in source_doc.items() if k != "files"}
+            layout_doc["files"] = [{"scope": scope, "source": row["file"],
+                                    "target": row["file"], "mode": 0o644}
+                                   for row, scope in zip(source_doc["files"], ("user", "privileged"))]
+            handoff_layout = home / "handoff-layout.json"
+            handoff_layout.write_bytes(json.dumps(layout_doc).encode())
+            layout_args = ("--layout", str(handoff_layout),
+                           "--layout-sha256", sha(handoff_layout.read_bytes()))
+        handoff = home / "handoff-manifest.json"
+        handoff.write_bytes(json.dumps(source_doc).encode())
+        handoff_args = ("--source-manifest", str(handoff), *layout_args)
+        native = invoke(binary, home, "native-preflight", platform, *handoff_args,
+                        "--expected-manifest-sha256", sha(handoff.read_bytes()))
+        assert native["status"] == "READONLY_NATIVE_SOURCE_PLAN_NOT_AUTHORIZED"
+        assert native["scope_files"] == {"privileged": 1, "user": 1}
+        assert not any(native[k] for k in ("native_installation_accepted",
+                   "publisher_authenticated", "source_payload_verified", "privileged_broker_implemented"))
+        invoke(binary, home, "native-preflight", platform, *handoff_args,
+               "--expected-manifest-sha256", "0" * 64, fail=True)
+        invoke(binary, home, "native-preflight", platform, *handoff_args,
+               "--expected-manifest-sha256", sha(handoff.read_bytes()), "--accepted", fail=True)
         zip_file = home / "source.zip"
         normalized = home / "normalized"
         root = home / "engine-root"

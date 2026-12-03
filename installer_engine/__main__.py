@@ -23,11 +23,12 @@ def main(argv=None) -> int:
     parser.add_argument("action", choices=(
         "verify", "stage", "activate", "commit", "rollback",
         "uninstall-prepare", "uninstall-commit", "uninstall-abort",
-        "import-archive", "materialize-scope", "universal-selftest"))
+        "import-archive", "materialize-scope", "universal-selftest", "native-preflight"))
     parser.add_argument("--root", type=Path)
     parser.add_argument("--platform",
                         choices=("linux-x86_64", "windows-x86_64"), required=True)
     parser.add_argument("--bundle", type=Path)
+    parser.add_argument("--source-manifest", type=Path)
     parser.add_argument("--expected-manifest-sha256")
     parser.add_argument("--archive", type=Path)
     parser.add_argument("--archive-sha256")
@@ -48,7 +49,22 @@ def main(argv=None) -> int:
         runtime = "windows" if sys.platform == "win32" else "linux"
         if not a.platform.startswith(runtime):
             raise EngineError("TARGET_PLATFORM_NOT_THIS_HOST")
-        if a.action == "universal-selftest":
+        if a.action != "native-preflight" and a.source_manifest is not None:
+            raise EngineError("SOURCE_MANIFEST_ONLY_FOR_NATIVE_PREFLIGHT")
+        if a.action == "native-preflight":
+            if any((a.root, a.bundle, a.archive, a.archive_sha256, a.archive_kind,
+                    a.destination, a.scope, a.quiesced, a.accepted, a.native_unregistered)):
+                raise EngineError("NATIVE_PREFLIGHT_READONLY_OPTIONS_ONLY")
+            if not (a.source_manifest and a.expected_manifest_sha256):
+                raise EngineError("NATIVE_PREFLIGHT_SOURCE_AND_PIN_REQUIRED")
+            if (a.layout is None) != (a.layout_sha256 is None):
+                raise EngineError("NATIVE_PREFLIGHT_LAYOUT_AND_PIN_REQUIRED")
+            from .native_handoff import preflight_native_manifest, read_metadata
+            out = preflight_native_manifest(read_metadata(a.source_manifest),
+                a.expected_manifest_sha256, a.platform,
+                layout=read_metadata(a.layout, (1 << 20) - 1) if a.layout else None,
+                layout_pin=a.layout_sha256)
+        elif a.action == "universal-selftest":
             if any((a.root, a.bundle, a.expected_manifest_sha256,
                     a.archive, a.archive_sha256, a.archive_kind,
                     a.destination, a.layout, a.layout_sha256, a.scope,
