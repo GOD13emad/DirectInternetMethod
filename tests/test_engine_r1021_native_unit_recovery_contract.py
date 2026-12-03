@@ -115,6 +115,29 @@ class R1021Contract(unittest.TestCase):
         self.assertIn("R1021_REAL_SYSTEMD_ROOT_SERVICE_GUEST_REQUIRED",
                       r.stdout + r.stderr)
 
+    def test_forced_vm_exit_is_opt_in_guest_only_and_not_physical_power_loss(self):
+        src = RUNNER.read_text("utf-8")
+        self.assertIn('p.add_argument("--abrupt-vm-exit"', src)
+        self.assertIn('if abrupt_vm_exit:', src)
+        self.assertIn("terminate_owned_vmm_after_guest_sync(", src)
+        self.assertIn('child.kill()', src)
+        self.assertIn('child.wait(timeout=5)', src)
+        self.assertIn('returncode != -signal.SIGKILL', src)
+        self.assertIn('R1022_VM_EXITED_BEFORE_DURABLE_GUEST_BOUNDARY', src)
+        self.assertIn('R1022_DURABLE_GUEST_BOUNDARY_NOT_REACHED', src)
+        self.assertIn('R1022_VM_EXIT_NOT_HOST_SIGKILL', src)
+        self.assertIn('ExecStartPost=/usr/bin/sleep 3600', src)
+        self.assertIn('R1022_GUEST_SYSTEMD_REBOOT_UNIT_SOURCE_DRIFT', src)
+        self.assertIn('PASS_REAL_SYSTEMD_NATIVE_UNIT_AFTER_FORCED_VM_EXITS_FIXTURE', src)
+        self.assertIn('"vmm_process_sigkill_after_guest_sync": abrupt_vm_exit', src)
+        self.assertIn('"graceful_guest_shutdown": not abrupt_vm_exit', src)
+        self.assertIn('"hardware_power_cut_tested": False', src)
+        self.assertIn('"physical_machine_touched": False', src)
+        self.assertNotIn("shell=True", src)
+        guest = GUEST.read_text("utf-8")
+        self.assertIn('os.sync()', guest)
+        self.assertIn('R1021_NATIVE_SYSTEMD_CODE_TRANSACTION_PASS_SCOPE_FIXTURE_ONLY', guest)
+
     def test_qa_runner_keeps_exact_historical_image_pins(self):
         self.assertEqual(qa.systemd.SQUASHFS_SHA256,
                          "6d9c3698d2234b9179f7936f8bd681b093ffa612badee2c2a64f7ab3e4bb6a7d")
