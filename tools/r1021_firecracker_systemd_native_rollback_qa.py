@@ -99,9 +99,17 @@ def run(source: Path, fc_archive: Path, kernel: Path, rootfs: Path,
         cfg_path.write_text(json.dumps(cfg, sort_keys=True), encoding="utf-8")
         boots = []
         for boot, (marker, phase) in enumerate(zip(MARKERS, PHASES), 1):
-            serial = core.command(
-                [str(firecracker), "--no-api", "--config-file", str(cfg_path)],
-                cwd=scratch, timeout=70)
+            try:
+                serial = core.command(
+                    [str(firecracker), "--no-api", "--config-file", str(cfg_path)],
+                    cwd=scratch, timeout=70)
+            except subprocess.TimeoutExpired as exc:
+                captured = exc.stdout or b""
+                if isinstance(captured, bytes):
+                    captured = captured.decode("utf-8", errors="replace")
+                raise RuntimeError(
+                    f"R1021_KERNEL_{boot}_TIMED_OUT_SERIAL_TAIL:" + chr(10)
+                    + captured[-9500:]) from exc
             for needed in (
                 "R1020_ACTUAL_SYSTEMD_ROOT_SERVICE_SUPERVISOR_VERIFIED",
                 "R1021_REAL_SYSTEMD_PID1_ROOT_CGROUP_VERIFIED",
