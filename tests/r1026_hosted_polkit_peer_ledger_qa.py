@@ -57,7 +57,7 @@ XML = b"""<?xml version="1.0" encoding="UTF-8"?>
 """
 
 
-def preflight() -> None:
+def preflight() -> int:
     root_identity_guard()  # EXACT GitHub repo+commit+ephemeral root preflight
     require(not DEST.exists() and not DEST.is_symlink() and
             not SOCKET.exists() and not SOCKET.is_symlink() and
@@ -67,18 +67,30 @@ def preflight() -> None:
             Path("/usr/bin/pkaction").is_file(),
             "R1026_VENDOR_POLKIT_REQUIRED")
     parent = ACTION_FILE.parent.lstat()
+    original_mode = stat.S_IMODE(parent.st_mode)
     require(stat.S_ISDIR(parent.st_mode) and parent.st_uid == 0 and
-            stat.S_IMODE(parent.st_mode) & 0o022 == 0,
+            parent.st_gid == 0 and original_mode in (0o755, 0o777),
             "R1026_POLKIT_ACTIONS_DIRECTORY_UNTRUSTED:" +
             f"type={stat.S_IFMT(parent.st_mode):o}," +
             f"uid={parent.st_uid},gid={parent.st_gid}," +
-            f"mode={stat.S_IMODE(parent.st_mode):o}," +
-            f"path={ACTION_FILE.parent}")
+            f"mode={original_mode:o},path={ACTION_FILE.parent}")
     require(os.geteuid() == 0 and os.getegid() == 0,
             "R1026_NATIVE_ROOT_REQUIRED")
+    return original_mode
 
 
-def write_exact_policy() -> None:
+def write_exact_policy(original_mode: int) -> None:
+    # Hosted Ubuntu VM surfaced an ACTUAL 0777 root-owned vendor action
+    # directory; do not install a test action under an untrusted parent.
+    # Narrow permissions to 0755 *only* for the bounded disposable fixture,
+    # then restore the PREEXISTING mode on exact scoped cleanup. A real
+    # product MUST NOT silently repair an unsafe installed trust path.
+    if original_mode == 0o777:
+        os.chmod(ACTION_FILE.parent, 0o755, follow_symlinks=False)
+    parent = ACTION_FILE.parent.lstat()
+    require(stat.S_ISDIR(parent.st_mode) and parent.st_uid == 0 and
+            parent.st_gid == 0 and stat.S_IMODE(parent.st_mode) == 0o755,
+            "R1026_TEST_ACTIONS_PARENT_HARDENING_FAILED")
     with ACTION_FILE.open("xb") as file:
         os.fchmod(file.fileno(), 0o644)
         file.write(XML)
@@ -99,7 +111,7 @@ def write_exact_policy() -> None:
     raise RuntimeError("R1026_TEST_ACTION_NOT_REGISTERED")
 
 
-def exact_owned_cleanup() -> None:
+def exact_owned_cleanup(original_mode: int) -> None:
     if SOCKET.exists() or SOCKET.is_symlink():
         st = SOCKET.lstat()
         require(stat.S_ISSOCK(st.st_mode) and st.st_uid == 0,
@@ -129,14 +141,22 @@ def exact_owned_cleanup() -> None:
                 ACTION_FILE.read_bytes() == XML,
                 "R1026_UNSAFE_OS_POLKIT_POLICY_CLEANUP")
         ACTION_FILE.unlink()
+    if original_mode == 0o777:
+        parent = ACTION_FILE.parent.lstat()
+        require(stat.S_ISDIR(parent.st_mode) and parent.st_uid == 0 and
+                parent.st_gid == 0 and stat.S_IMODE(parent.st_mode) == 0o755,
+                "R1026_UNSAFE_POLICY_DIR_RESTORE")
+        os.chmod(ACTION_FILE.parent, original_mode, follow_symlinks=False)
+        require(stat.S_IMODE(ACTION_FILE.parent.lstat().st_mode) ==
+                original_mode, "R1026_ORIGINAL_POLICY_DIR_MODE_NOT_RESTORED")
 
 
 def exercise() -> dict:
-    preflight()
+    original_mode = preflight()
     process = None
     try:
         # This temporary action has NO product implementation attached.
-        write_exact_policy()
+        write_exact_policy(original_mode)
         DEST.mkdir(mode=0o700)
         st = DEST.stat()
         require(st.st_uid == 0 and st.st_gid == 0 and
@@ -275,6 +295,10 @@ def exercise() -> dict:
                             "kernel_peer_uid_mismatch_rejected": True,
                             "uninstalled_action_rejected_before_write": True,
                             "real_pkcheck_allowed_fixture": True,
+                            "vendor_policy_dir_original_mode": format(
+                                original_mode, "o"),
+                            "vendor_policy_dir_hardened_only_during_qa":
+                                original_mode == 0o777,
                             "pidfd_subject_alive_during_reservation": True,
                             "atomic_replay_request_reserved": True,
                             "duplicate_ipc_request_rejected": True,
@@ -299,7 +323,7 @@ def exercise() -> dict:
         if process is not None and process.poll() is None:
             process.kill()
             process.wait(timeout=5)
-        exact_owned_cleanup()
+        exact_owned_cleanup(original_mode)
 
 
 if __name__ == "__main__":

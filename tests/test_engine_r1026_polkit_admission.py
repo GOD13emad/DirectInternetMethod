@@ -144,7 +144,7 @@ class LinuxPolkitRealRunnerContract(unittest.TestCase):
         src = QA.read_text("utf-8")
         self.assertIn("root_identity_guard()  # EXACT GitHub", src)
         self.assertLess(src.index("preflight()\n    process = None"),
-                        src.index("write_exact_policy()\n        DEST.mkdir"))
+                        src.index("write_exact_policy(original_mode)\n        DEST.mkdir"))
         self.assertIn('RUNNER_ENVIRONMENT', (
             ROOT / "tests/r1025_hosted_root_fd_replay_qa.py").read_text(
                 "utf-8"))
@@ -159,6 +159,11 @@ class LinuxPolkitRealRunnerContract(unittest.TestCase):
         self.assertIn("vendor_policy_action_retired_after_qa", src)
         self.assertIn('DEST.rmdir()', src)
         self.assertIn('ACTION_FILE.unlink()', src)
+        self.assertIn("original_mode in (0o755, 0o777)", src)
+        self.assertIn("if original_mode == 0o777:", src)
+        self.assertIn("os.chmod(ACTION_FILE.parent, 0o755", src)
+        self.assertIn("os.chmod(ACTION_FILE.parent, original_mode", src)
+        self.assertIn("R1026_ORIGINAL_POLICY_DIR_MODE_NOT_RESTORED", src)
         self.assertNotIn("shutil.rmtree", src)
         self.assertNotIn("shell=True", src)
         self.assertIn('"native_product_installation_accepted": False', src)
