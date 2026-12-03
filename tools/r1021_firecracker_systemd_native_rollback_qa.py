@@ -1,0 +1,182 @@
+"""R1021: ACTUAL systemd native-unit rollback with common file transaction.
+
+Four fresh real Linux Kernels on the same disposable ext4 disk: native unit
+install, unreceipted native upgrade, OS-native unit rollback on next kernel,
+forward replay after partial code commit, and native uninstall retaining data.
+No guest network, host service change, sudo, publisher grant or physical cut.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tools import r1017_firecracker_coldboot_qa as core
+from tools import r1020_firecracker_systemd_coldboot_qa as systemd
+
+GUEST_SCRIPT_SHA256 = "fe907c6a28c26b5b255156c8ed4b045625e3405eb91f85eac5c51b97d0ecb721"
+MARKERS = (
+    "R1021_BOOT1_NATIVE_UNIT_UPDATED_WITHOUT_RECEIPT",
+    "R1021_BOOT2_NATIVE_RESTORED_FORWARD_COMMIT_CUT",
+    "R1021_BOOT3_NATIVE_AND_COMMON_CODE_FORWARD_COMPLETE",
+    "R1021_BOOT4_NATIVE_UNIT_UNINSTALLED_DATA_RETAINED",
+)
+PHASES = ("rollback-required", "forward-required", "remove-required", "complete")
+
+
+def run(source: Path, fc_archive: Path, kernel: Path, rootfs: Path,
+        reviewed_sha: str) -> dict:
+    if (sys.platform != "linux" or platform.machine() != "x86_64" or
+            os.geteuid() == 0 or not os.access("/dev/kvm", os.R_OK | os.W_OK)):
+        raise RuntimeError("R1021_UNPRIVILEGED_LINUX_KVM_ONLY")
+    if (re.fullmatch(r"[a-f0-9]{40}", reviewed_sha) is None or
+            core.command(["git", "-C", str(source), "rev-parse", "HEAD"]).strip() != reviewed_sha):
+        raise RuntimeError("R1021_EXACT_SOURCE_SHA_REQUIRED")
+    watched = ["installer_engine",
+               "tests/r1017_linux_kvm_guest.py",
+               "tests/r1021_linux_native_unit_roundtrip.py",
+               "tools/native_fixtures/linux",
+               "tools/r1020_firecracker_systemd_coldboot_qa.py",
+               "tools/r1021_firecracker_systemd_native_rollback_qa.py"]
+    if core.command(["git", "-C", str(source), "status", "--porcelain",
+                     "--", *watched]).strip():
+        raise RuntimeError("R1021_DIRTY_EXECUTABLE_SOURCE")
+    assets = (
+        (fc_archive, core.FIRECRACKER_ARCHIVE_SHA256),
+        (kernel, core.GUEST_KERNEL_SHA256),
+        (rootfs, systemd.SQUASHFS_SHA256),
+        (source / "tests/r1017_linux_kvm_guest.py", core.GUEST_TEST_SHA256),
+        (source / "tests/r1021_linux_native_unit_roundtrip.py", GUEST_SCRIPT_SHA256),
+    )
+    for file, pin in assets:
+        if not file.is_file() or file.is_symlink() or core.sha256(file) != pin:
+            raise RuntimeError("R1021_EXECUTABLE_OR_OFFICIAL_ASSET_SHA_DRIFT")
+
+    with tempfile.TemporaryDirectory(
+            prefix="dim-r1021-native-systemd-", dir="/var/tmp") as tmp:
+        scratch = Path(tmp)
+        guest = systemd.build_guest(scratch, source, rootfs)
+        worker = guest / "opt/dim/r1020_service_worker.py"
+        body = worker.read_text("utf-8")
+        old = 'runpy.run_path("/opt/dim/guest_roundtrip.py",run_name="__main__")'
+        new = 'runpy.run_path("/opt/dim/r1021_native_unit_roundtrip.py",run_name="__main__")'
+        if body.count(old) != 1:
+            raise RuntimeError("R1021_SYSTEMD_SUPERVISOR_SOURCE_DRIFT")
+        worker.write_text(body.replace(old, new), encoding="utf-8")
+        child = guest / "opt/dim/r1021_native_unit_roundtrip.py"
+        with child.open("xb") as dest:
+            dest.write((source / "tests/r1021_linux_native_unit_roundtrip.py").read_bytes())
+        disk = scratch / "systemd-r1021.ext4"
+        with disk.open("xb") as stream:
+            stream.truncate(768 << 20)
+        core.command(["mkfs.ext4", "-q", "-F", "-d", str(guest), str(disk)],
+                     timeout=120)
+        firecracker = core.firecracker_binary(fc_archive, scratch)
+        cfg = {
+            "boot-source": {
+                "kernel_image_path": str(kernel),
+                "boot_args": (
+                    "console=ttyS0 reboot=k panic=1 pci=off "
+                    "root=/dev/vda rw rootfstype=ext4 init=/init")},
+            "drives": [{
+                "drive_id": "rootfs",
+                "path_on_host": str(disk),
+                "is_root_device": True,
+                "is_read_only": False,
+            }],
+            "machine-config": {
+                "vcpu_count": 1, "mem_size_mib": 384, "smt": False},
+        }
+        cfg_path = scratch / "fc.json"
+        cfg_path.write_text(json.dumps(cfg, sort_keys=True), encoding="utf-8")
+        boots = []
+        for boot, (marker, phase) in enumerate(zip(MARKERS, PHASES), 1):
+            serial = core.command(
+                [str(firecracker), "--no-api", "--config-file", str(cfg_path)],
+                cwd=scratch, timeout=70)
+            for needed in (
+                "R1020_ACTUAL_SYSTEMD_ROOT_SERVICE_SUPERVISOR_VERIFIED",
+                "R1021_REAL_SYSTEMD_PID1_ROOT_CGROUP_VERIFIED",
+                "R1021_NATIVE_SYSTEMD_CODE_TRANSACTION_PASS_SCOPE_FIXTURE_ONLY",
+                "Firecracker exiting successfully", marker):
+                if needed not in serial:
+                    raise RuntimeError(
+                        f"R1021_KERNEL_BOOT_{boot}_FAILED:{needed}:{serial[-3000:]}")
+            offline = core.command(
+                ["debugfs", "-R", "cat /state/r1021-phase.json", str(disk)])
+            state = json.loads(offline)
+            if (state.get("schema") != 1 or state.get("phase") != phase or
+                    state.get("boot") != boot or
+                    state.get("native_os_authorized") is not False):
+                raise RuntimeError("R1021_OFFLINE_NATIVE_PHASE_DRIFT")
+            boots.append({
+                "boot": boot, "phase": phase, "status": "PASS",
+                "real_systemd_pid1_root_service": True,
+                "actual_systemd_native_unit_writes": True,
+                "console_sha256": hashlib.sha256(serial.encode()).hexdigest(),
+            })
+        after = json.loads(core.command(
+            ["debugfs", "-R", "cat /state/r1021-phase.json", str(disk)]))
+        if (after != {
+                "schema": 1, "phase": "complete", "boot": 4,
+                "native_os_authorized": False,
+                "physical_power_cut_tested": False,
+                "real_linux_systemd_native_unit_tested": True,
+                "os_native_product_installation_accepted": False}):
+            raise RuntimeError("R1021_FINAL_NATIVE_RECEIPT_DRIFT")
+        owner = core.command(
+            ["debugfs", "-R",
+             "cat /state/owner-code/data/owner-settings.txt", str(disk)])
+        if owner.encode() != core.EXPECTED_OWNER_DATA:
+            raise RuntimeError("R1021_OWNER_DATA_CHANGED")
+        leftover = core.command(
+            ["debugfs", "-R", "stat /etc/systemd/system/dim-r1021-native-fixture.service",
+             str(disk)])
+        if "File not found" not in leftover and "not found" not in leftover:
+            raise RuntimeError("R1021_NATIVE_UNINSTALL_LEFT_UNIT_FILE")
+        return {
+            "schema": 1,
+            "status": "PASS_REAL_SYSTEMD_NATIVE_UNIT_AND_COMMON_CODE_RECOVERY_FIXTURE",
+            "source": reviewed_sha,
+            "firecracker_sha256": core.FIRECRACKER_ARCHIVE_SHA256,
+            "kernel_sha256": core.GUEST_KERNEL_SHA256,
+            "ubuntu_rootfs_sha256": systemd.SQUASHFS_SHA256,
+            "guest_script_sha256": GUEST_SCRIPT_SHA256,
+            "boots": boots,
+            "final_journal": after,
+            "owner_data_preserved": True,
+            "os_native_systemd_unit_changed_and_restored": True,
+            "native_product_installation_accepted": False,
+            "publisher_authenticated": False,
+            "hardware_power_cut_tested": False,
+            "physical_machine_touched": False,
+        }
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--firecracker-tgz", required=True, type=Path)
+    p.add_argument("--kernel", required=True, type=Path)
+    p.add_argument("--ubuntu-squashfs", required=True, type=Path)
+    p.add_argument("--expected-source-sha", required=True)
+    a = p.parse_args()
+    source = Path(__file__).resolve().parents[1]
+    result = run(source, a.firecracker_tgz.resolve(), a.kernel.resolve(),
+                 a.ubuntu_squashfs.resolve(), a.expected_source_sha)
+    print(json.dumps(result, sort_keys=True))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
+        print("R1021_FAIL_CLOSED:" + str(exc), file=sys.stderr)
+        raise SystemExit(3)
