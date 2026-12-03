@@ -156,6 +156,36 @@ class PinnedLayoutTests(unittest.TestCase):
             compare_pinned_policy_intent(
                 partial, pb, hashlib.sha256(pb).hexdigest(), rb)
 
+    def test_frozen_fixture_scope_isolated_build_only_not_native_authority(self):
+        # Original PyInstaller frozen smoke on BOTH Linux and Windows uses
+        # a safe 'fixture' scope, deliberately NOT an installed managed root.
+        layout = copy.deepcopy(self.layout)
+        layout["files"] = [dict(layout["files"][0], scope="fixture")]
+        raw = json.dumps(layout, sort_keys=True,
+                         separators=(",", ":")).encode("utf-8")
+        pin = hashlib.sha256(raw).hexdigest()
+        with self.assertRaisesRegex(EngineError, "LAYOUT_SCOPE_NOT_MANAGED_CODE"):
+            compile_scoped_layout(self.source, raw, pin)
+        partial = compile_scoped_layout(
+            self.source, raw, pin, build_only_partial=True)
+        self.assertEqual(list(dict(partial.scopes)), ["fixture"])
+        self.assertIs(partial.native_adapter_accepted, False)
+        # Use a valid unrelated two-scope envelope: one-scope fixture plan
+        # must fail even when the policy/request themselves are well formed.
+        _, policy, request, pb, rb = fixture_contract()
+        with self.assertRaisesRegex(EngineError, "BROKER_PLAN_NOT_TWO_SCOPES"):
+            compare_pinned_policy_intent(partial, pb, hashlib.sha256(pb).hexdigest(), rb)
+        for forbidden in ("../foreign", "Admin", "one/two", "under space", ""):
+            with self.subTest(forbidden=forbidden):
+                mutated = copy.deepcopy(layout)
+                mutated["files"][0]["scope"] = forbidden
+                attack = json.dumps(mutated, sort_keys=True,
+                                    separators=(",", ":")).encode("utf-8")
+                with self.assertRaisesRegex(EngineError, "LAYOUT_SCOPE_NAME"):
+                    compile_scoped_layout(
+                        self.source, attack, hashlib.sha256(attack).hexdigest(),
+                        build_only_partial=True)
+
     def test_partial_build_flag_cannot_be_string_or_number(self):
         raw = json.dumps(self.layout, sort_keys=True,
                          separators=(",", ":")).encode("utf-8")

@@ -95,11 +95,12 @@ def compile_scoped_layout(source_manifest: dict, layout_bytes: bytes,
         require(type(scope) is str and
                 re.fullmatch(r"[a-z][a-z0-9_-]{0,23}", scope) is not None,
                 "LAYOUT_SCOPE_NAME")
-        # A package may describe multiple source members, but the installed
-        # managed-code protocol has exactly one OS-protected and one owner
-        # scope on both Windows and Linux. Never mint an arbitrary third root.
-        require(scope in ("privileged", "user"),
-                "LAYOUT_SCOPE_NOT_MANAGED_CODE")
+        # The isolated, non-privileged scope materializer may build safely
+        # named fixture members (e.g. "fixture"). Native installation plans
+        # cannot: their only scope identities are "privileged" and "user".
+        if not build_only_partial:
+            require(scope in ("privileged", "user"),
+                    "LAYOUT_SCOPE_NOT_MANAGED_CODE")
         relpath(src)
         relpath(dest)
         require(type(mode) is int and mode in (0o644, 0o755),
