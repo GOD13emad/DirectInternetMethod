@@ -47,6 +47,21 @@ internal static class NativeInnoCompletionReceipt
     private const uint FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000;
     private const uint FILE_SHARE_READ = 0x00000001;
     private const int ExactReceiptBytes = 141;
+    private const uint DELETE_ACCESS = 0x00010000;
+    private const int FileDispositionInfo = 4;
+    internal sealed class StageBusyException : IOException
+    {
+        internal StageBusyException() : base("Owned staged installer is in use.") { }
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetFileInformationByHandle(
+        SafeFileHandle handle, int informationClass, ref byte information, uint size);
+
+    private static IOException StageIoError(int error)
+        => error is 32 or 33 or 1224 ? new StageBusyException()
+            : new IOException("Owned stage retirement failed (Win32 " + error + ").");
 
     [StructLayout(LayoutKind.Sequential)]
     private struct NativeFileTime
@@ -177,6 +192,41 @@ internal static class NativeInnoCompletionReceipt
         }
     }
 
+    // Finalizer only: caller has checked the protected store, pending
+    // transaction and native completion receipt. Retire only the exact owned
+    // stage, on the same exclusive native handle used for the SHA-256 check.
+    internal static void RetireVerifiedStage(string path, string expectedSha,
+                                             Version target, string tag)
+    {
+        var name = Path.GetFileName(path);
+        var versionText = target.ToString(3);
+        var fixedName = name.Equals("DirectInternetMethod-update-stage.exe",
+                                    StringComparison.OrdinalIgnoreCase);
+        var legacyName = target >= new Version(1, 5, 2) &&
+            tag.Equals("v" + versionText, StringComparison.OrdinalIgnoreCase) &&
+            name.Equals("DirectInternetMethod_" + versionText + "_Windows_Setup.exe",
+                        StringComparison.OrdinalIgnoreCase);
+        if (!OperatingSystem.IsWindows() || !Path.IsPathFullyQualified(path) ||
+            !string.Equals(path, Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase) ||
+            Path.GetFileName(Path.GetDirectoryName(path)) != "UpdateTransactions" ||
+            (!fixedName && !legacyName) || !Hex64(expectedSha))
+            throw new InvalidDataException("Owned stage retirement identity invalid.");
+        using (var held = OpenHeldExact(path, int.MaxValue, writable: false,
+                                       bounded: true, retiring: true))
+        using (var stream = new FileStream(held, FileAccess.Read))
+        {
+            var actual = Convert.ToHexString(SHA256.HashData(stream));
+            if (!actual.Equals(expectedSha, StringComparison.OrdinalIgnoreCase))
+                throw new CryptographicException("Owned staged installer changed; preserving for review.");
+            byte deleteFile = 1; // FILE_DISPOSITION_INFO.DeleteFile is BOOLEAN.
+            if (!SetFileInformationByHandle(held, FileDispositionInfo, ref deleteFile, 1))
+                throw StageIoError(Marshal.GetLastWin32Error());
+        }
+        try { _ = File.GetAttributes(path); }
+        catch (FileNotFoundException) { return; }
+        throw new IOException("Owned stage still exists after retirement.");
+    }
+
     // Read-only, bounded runtime member custody. Callers establish parent ACL
     // and leaf identity first; this method never grants execution authority.
     internal static FileStream OpenHeldRuntimeMember(string path, int limit, bool bounded = false)
@@ -191,19 +241,25 @@ internal static class NativeInnoCompletionReceipt
     }
 
     private static SafeFileHandle OpenHeldExact(string expectedPath, int exactBytes, bool writable,
-                                                bool bounded = false)
+                                                bool bounded = false, bool retiring = false)
     {
         // FILE_FLAG_OPEN_REPARSE_POINT opens the link itself, never follows it.
         // FILE_SHARE_READ blocks concurrent rename/deletion/new writes until
         // the byte read has completed; keep that handle open throughout.
-        var held = CreateFileW(expectedPath, writable ? 0xC0000000u : 0x80000000u,
-                               writable ? 0u : FILE_SHARE_READ,
+        var access = writable ? 0xC0000000u : 0x80000000u;
+        if (retiring) access |= DELETE_ACCESS;
+        var held = CreateFileW(expectedPath, access,
+                               writable || retiring ? 0u : FILE_SHARE_READ,
                                IntPtr.Zero, 3,
                                FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero);
         try
         {
             if (held.IsInvalid)
+            {
+                var error = Marshal.GetLastWin32Error();
+                if (retiring) throw StageIoError(error);
                 throw new IOException("Cannot open protected native file.");
+            }
             if (!GetFileInformationByHandle(held, out var info) ||
                 (info.Attributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0 ||
                 info.NumberOfLinks != 1 ||

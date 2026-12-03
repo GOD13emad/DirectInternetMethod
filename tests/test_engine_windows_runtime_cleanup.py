@@ -90,7 +90,7 @@ class RuntimeCleanup(unittest.TestCase):
         src=(SERVICE/"Program.cs").read_text("utf-8-sig")
         final=src.split("static void FinalizePendingUpdate()",1)[1]
         verify=final.index("NativeInstalledEngine.VerifyForCleanup(CurrentVersion, AppContext.BaseDirectory)")
-        for action in ("File.Delete(stage)", "CommitReceiptConsumed(", "File.Delete(receiptPath)", "File.Delete(PendingUpdatePath)"):
+        for action in ("NativeInnoCompletionReceipt.RetireVerifiedStage(stage, expectedSha, target, tag)", "CommitReceiptConsumed(", "File.Delete(receiptPath)", "File.Delete(PendingUpdatePath)"):
             self.assertLess(verify,final.index(action))
         builder=(ROOT/"tests/r846_windows_candidate_hosted_build.ps1").read_text("utf-8-sig")
         self.assertLess(builder.index("tools/build_native_engine_bundle.py"),builder.index("dotnet publish windows/service/"))

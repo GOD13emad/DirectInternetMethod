@@ -214,7 +214,7 @@ class NativeJournalDurabilityContract(unittest.TestCase):
         self.assertIn("NativeProtectedUpdateJournal.CommitReceiptConsumed(", final)
         self.assertLess(final.index("NativeInnoCompletionReceipt.Matches("),
                         final.index("NativeProtectedUpdateJournal.CommitReceiptConsumed("))
-        self.assertLess(final.index("File.Delete(stage)"),
+        self.assertLess(final.index("NativeInnoCompletionReceipt.RetireVerifiedStage(stage, expectedSha, target, tag)"),
                         final.index("NativeProtectedUpdateJournal.CommitReceiptConsumed("))
         self.assertLess(final.index("NativeProtectedUpdateJournal.CommitReceiptConsumed("),
                         final.index("File.Delete(receiptPath)"))

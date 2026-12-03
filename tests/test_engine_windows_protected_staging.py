@@ -58,7 +58,7 @@ class ProtectedUpdateStagingContract(unittest.TestCase):
         )[0]
         check = final.index('!NativeProtectedUpdateAcl.IsProtectedExistingDirectory(UpdatesDir)')
         load = final.index('NativeInnoCompletionReceipt.ReadHeldPendingJson(PendingUpdatePath)')
-        stage_delete = final.index('File.Delete(stage)')
+        stage_delete = final.index('NativeInnoCompletionReceipt.RetireVerifiedStage(stage, expectedSha, target, tag)')
         pending_delete = final.index('File.Delete(PendingUpdatePath)')
         self.assertLess(check, load)
         self.assertLess(check, stage_delete)

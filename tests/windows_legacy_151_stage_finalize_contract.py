@@ -45,9 +45,8 @@ required=[
     'expectedSha.Length != 64 || !expectedSha.All(Uri.IsHexDigit)',
     'File.GetAttributes(stage) & FileAttributes.ReparsePoint',
     'File.GetAttributes(UpdatesDir) & FileAttributes.ReparsePoint',
-    'observed = Convert.ToHexString(SHA256.HashData(input))',
-    '!observed.Equals(expectedSha, StringComparison.OrdinalIgnoreCase)',
-    'File.Delete(stage);',
+    '!NativeProtectedUpdateAcl.IsProtectedExistingFile(stage)',
+    'NativeInnoCompletionReceipt.RetireVerifiedStage(stage, expectedSha, target, tag);',
     'File.Delete(PendingUpdatePath);',
     'WriteActionStatus("update", "done", 0,',
 ]
@@ -60,14 +59,14 @@ check_order([
     'if (!File.Exists(receiptPath) && !cleanupCommitted)',
     'NativeInnoCompletionReceipt.Matches(',
     'var stage = doc.RootElement.GetProperty("installer").GetString()',
-    'File.Delete(stage);',
+    'NativeInnoCompletionReceipt.RetireVerifiedStage(stage, expectedSha, target, tag);',
     'NativeUpdateCleanupJournal.MarkReceiptConsumed(doc.RootElement)',
     'File.Delete(PendingUpdatePath);',
 ])
-guard(body.count("File.Delete(stage);")==1,"STAGING_DELETE_COUNT")
+guard(body.count("NativeInnoCompletionReceipt.RetireVerifiedStage(stage, expectedSha, target, tag);")==1,"STAGING_DELETE_COUNT")
 guard(body.count("File.Delete(PendingUpdatePath);")==1,"PENDING_DELETE_COUNT")
 guard(body.count("throw new CryptographicException(")>=3,"NO_FOREIGN_OR_SHA_REJECTION")
-guard("File.Delete(PendingUpdatePath)" not in body[:body.index("observed = Convert.ToHexString")],"EARLY_CLEAR")
+guard("File.Delete(PendingUpdatePath)" not in body[:body.index("NativeInnoCompletionReceipt.RetireVerifiedStage")],"EARLY_CLEAR")
 guard('GetProperty("targetVersion")' in body and 'GetProperty("tag")' in body,
       "HISTORICAL_TAG_VERSION_NOT_REQUIRED")
 

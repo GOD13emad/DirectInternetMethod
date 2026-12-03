@@ -22,7 +22,7 @@ class PendingNativeReceiptContract(unittest.TestCase):
             "static void FinalizePendingUpdate()", 1)[1].split(
             "static async Task RunActionAsync(", 1)[0]
         prerequisite = source.index("PendingNativeRegistrationMatches(")
-        installer_delete = source.index("File.Delete(stage);")
+        installer_delete = source.index("NativeInnoCompletionReceipt.RetireVerifiedStage(stage, expectedSha, target, tag);")
         pending_delete = source.index("File.Delete(PendingUpdatePath);")
         done = source.index('WriteActionStatus("update", "done",')
         self.assertLess(prerequisite, installer_delete)

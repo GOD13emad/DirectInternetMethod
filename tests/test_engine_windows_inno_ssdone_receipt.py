@@ -96,9 +96,9 @@ class NativeInnoReceiptContract(unittest.TestCase):
         self.assertIn("FileAttributes.ReparsePoint", final)
         self.assertIn("pending-update-awaiting-inno-ssdone-completion-receipt", final)
         receipt = final.index("NativeInnoCompletionReceipt.Matches(")
-        for marker in ("File.Delete(stage)", "File.Delete(PendingUpdatePath)", 'WriteActionStatus("update", "done"'):
+        for marker in ("NativeInnoCompletionReceipt.RetireVerifiedStage(stage, expectedSha, target, tag)", "File.Delete(PendingUpdatePath)", 'WriteActionStatus("update", "done"'):
             self.assertLess(receipt, final.index(marker))
-        self.assertLess(final.index("File.Delete(stage)"), final.index("File.Delete(PendingUpdatePath)"))
+        self.assertLess(final.index("NativeInnoCompletionReceipt.RetireVerifiedStage(stage, expectedSha, target, tag)"), final.index("File.Delete(PendingUpdatePath)"))
         self.assertLess(final.index("File.Delete(receiptPath)"), final.index("File.Delete(PendingUpdatePath)"))
         self.assertLess(final.index("NativeUpdateCleanupJournal.MarkReceiptConsumed("),
                         final.index("File.Delete(receiptPath)"))

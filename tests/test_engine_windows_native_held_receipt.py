@@ -167,6 +167,42 @@ internal static class HeldProbe
         using (var heldStage = NativeInnoCompletionReceipt.HoldVerifiedStage(stage, expected))
             Need(heldStage.Length == fixture.Length, "R991_STAGE_REOPEN");
         Console.WriteLine("R991_REAL_NATIVE_HELD_STAGE_PASS");
+        var targetVersion = new Version(1, 5, 8);
+        var tag = "v1.5.8";
+        try
+        {
+            NativeInnoCompletionReceipt.RetireVerifiedStage(stage, new string('0',64), targetVersion, tag);
+            throw new InvalidOperationException("R1009_BAD_SHA_ACCEPTED");
+        }
+        catch (CryptographicException) { }
+        Need(File.ReadAllBytes(stage).AsSpan().SequenceEqual(fixture), "R1009_BAD_SHA_PRESERVED");
+        Need(CreateHardLinkW(stageLink, stage, IntPtr.Zero), "R1009_LINK_SETUP");
+        Denied(() => NativeInnoCompletionReceipt.RetireVerifiedStage(stage, expected, targetVersion, tag), "retire-hardlink");
+        Need(File.Exists(stage) && File.Exists(stageLink), "R1009_LINKS_PRESERVED");
+        File.Delete(stageLink);
+        using (var locked = File.OpenRead(stage))
+        {
+            try
+            {
+                NativeInnoCompletionReceipt.RetireVerifiedStage(stage, expected, targetVersion, tag);
+                throw new InvalidOperationException("R1009_LOCKED_STAGE_ACCEPTED");
+            }
+            catch (NativeInnoCompletionReceipt.StageBusyException) { }
+            Need(File.Exists(stage), "R1009_LOCKED_STAGE_PRESERVED");
+        }
+        var foreign = Path.Combine(transactions, "foreign.bin");
+        File.WriteAllBytes(foreign, fixture);
+        Denied(() => NativeInnoCompletionReceipt.RetireVerifiedStage(foreign, expected, targetVersion, tag), "retire-foreign");
+        Need(File.Exists(foreign), "R1009_FOREIGN_PRESERVED");
+        NativeInnoCompletionReceipt.RetireVerifiedStage(stage, expected, targetVersion, tag);
+        Need(!File.Exists(stage), "R1009_OWNED_STAGE_NOT_RETIRED");
+        var legacy = Path.Combine(transactions, "DirectInternetMethod_1.5.8_Windows_Setup.exe");
+        File.WriteAllBytes(legacy, fixture);
+        Denied(() => NativeInnoCompletionReceipt.RetireVerifiedStage(legacy, expected, targetVersion, "v1.5.7"), "retire-wrong-legacy-tag");
+        Need(File.Exists(legacy), "R1009_WRONG_LEGACY_TAG_PRESERVED");
+        NativeInnoCompletionReceipt.RetireVerifiedStage(legacy, expected, targetVersion, tag);
+        Need(!File.Exists(legacy), "R1009_LEGACY_STAGE_NOT_RETIRED");
+        Console.WriteLine("R1009_REAL_NATIVE_SAME_HANDLE_RETIRE_PASS");
         Console.WriteLine("R977_REAL_NATIVE_WINDOWS_HELD_RECEIPT_PASS");
         return 0;
     }
@@ -181,6 +217,20 @@ class NativeProductionHeldWin32Receipt(unittest.TestCase):
             "static async Task RunActionAsync(", 1)[0]
         self.assertIn("NativeInnoCompletionReceipt.ReadHeldExact(", part)
         self.assertNotIn("File.ReadAllText(receiptPath)", part)
+
+    def test_retirement_uses_same_exclusive_validated_handle(self):
+        helper=HELPER.read_text("utf-8-sig")
+        retire=helper.split("internal static void RetireVerifiedStage(",1)[1].split(
+            "internal static FileStream OpenHeldRuntimeMember",1)[0]
+        self.assertLess(retire.index("OpenHeldExact(path"),retire.index("SHA256.HashData(stream)"))
+        self.assertLess(retire.index("actual.Equals(expectedSha"),retire.index("SetFileInformationByHandle(held"))
+        self.assertIn("retiring: true",retire)
+        self.assertNotIn("File.Delete(",retire)
+        self.assertIn("writable || retiring ? 0u : FILE_SHARE_READ",helper)
+        self.assertIn("if (retiring) access |= DELETE_ACCESS",helper)
+        final=(ROOT/"windows/service/Program.cs").read_text("utf-8-sig").split("static void FinalizePendingUpdate()",1)[1].split("static async Task RunActionAsync(",1)[0]
+        self.assertIn("NativeInnoCompletionReceipt.RetireVerifiedStage(stage, expectedSha, target, tag)",final)
+        self.assertNotIn("File.Delete(stage)",final)
 
     def test_pending_and_transition_use_bounded_same_handle_reader(self):
         service = (ROOT / "windows/service/Program.cs").read_text("utf-8-sig")
@@ -245,6 +295,7 @@ class NativeProductionHeldWin32Receipt(unittest.TestCase):
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             self.assertIn("R977_REAL_NATIVE_WINDOWS_HELD_RECEIPT_PASS",
                           run.stdout)
+            self.assertIn("R1009_REAL_NATIVE_SAME_HANDLE_RETIRE_PASS",run.stdout)
             self.assertIn("R985_REAL_NATIVE_WINDOWS_HELD_PENDING_PASS", run.stdout)
             self.assertIn("R991_REAL_NATIVE_HELD_STAGE_PASS", run.stdout)
 

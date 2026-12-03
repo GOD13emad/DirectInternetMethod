@@ -42,8 +42,8 @@ class NativeUpdateRestartJournalContract(unittest.TestCase):
     def test_cleanup_commit_after_receipt_and_stage_validation(self):
         f = self.final
         verify = f.index("NativeInnoCompletionReceipt.Matches(")
-        stage_pin = f.index("observed.Equals(expectedSha, StringComparison.OrdinalIgnoreCase)")
-        stage_delete = f.index("File.Delete(stage)")
+        stage_pin = f.index("!NativeProtectedUpdateAcl.IsProtectedExistingFile(stage)")
+        stage_delete = f.index("NativeInnoCompletionReceipt.RetireVerifiedStage(stage, expectedSha, target, tag)")
         commit = f.index("NativeUpdateCleanupJournal.MarkReceiptConsumed(")
         receipt_delete = f.index("File.Delete(receiptPath)")
         pending_delete = f.index("File.Delete(PendingUpdatePath)")

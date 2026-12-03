@@ -576,13 +576,10 @@ internal static class Program
                     if ((File.GetAttributes(stage) & FileAttributes.ReparsePoint) != 0 ||
                         (File.GetAttributes(UpdatesDir) & FileAttributes.ReparsePoint) != 0)
                         throw new CryptographicException("Owned updater staging path is a reparse point.");
-                    string observed;
-                    using (var input = File.OpenRead(stage))
-                        observed = Convert.ToHexString(SHA256.HashData(input));
-                    if (!observed.Equals(expectedSha, StringComparison.OrdinalIgnoreCase))
-                        throw new CryptographicException("Owned staged installer changed; preserving for review.");
-                    try { File.Delete(stage); }
-                    catch (IOException)
+                    if (!NativeProtectedUpdateAcl.IsProtectedExistingFile(stage))
+                        throw new UnauthorizedAccessException("Owned updater stage ACL untrusted.");
+                    try { NativeInnoCompletionReceipt.RetireVerifiedStage(stage, expectedSha, target, tag); }
+                    catch (NativeInnoCompletionReceipt.StageBusyException)
                     {
                         WriteActionStatus("update", "running", null, "Installed; waiting for owned installer file to unlock.");
                         Log("update-stage-file-locked-preserving-single-pending-slot");
