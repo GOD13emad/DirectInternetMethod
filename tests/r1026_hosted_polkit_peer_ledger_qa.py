@@ -69,7 +69,11 @@ def preflight() -> None:
     parent = ACTION_FILE.parent.lstat()
     require(stat.S_ISDIR(parent.st_mode) and parent.st_uid == 0 and
             stat.S_IMODE(parent.st_mode) & 0o022 == 0,
-            "R1026_POLKIT_ACTIONS_DIRECTORY_UNTRUSTED")
+            "R1026_POLKIT_ACTIONS_DIRECTORY_UNTRUSTED:" +
+            f"type={stat.S_IFMT(parent.st_mode):o}," +
+            f"uid={parent.st_uid},gid={parent.st_gid}," +
+            f"mode={stat.S_IMODE(parent.st_mode):o}," +
+            f"path={ACTION_FILE.parent}")
     require(os.geteuid() == 0 and os.getegid() == 0,
             "R1026_NATIVE_ROOT_REQUIRED")
 
