@@ -137,6 +137,23 @@ internal static class Probe
         unsafeFile.SetSecurityDescriptorSddlForm("O:BAG:BAD:(A;;FW;;;BU)(A;;FA;;;SY)");
         Need(NativeProtectedUpdateAcl.IsProtectedDescriptor(safe));
         Need(!NativeProtectedUpdateAcl.IsProtectedDescriptor(unsafeFile));
+        // Real .NET security descriptors; no changes to any filesystem ACL.
+        foreach (var (ace, accepted) in new (string,bool)[]{
+            ("(A;;GW;;;BU)",false), ("(A;;GA;;;BU)",false),
+            ("(A;OICIIO;GA;;;BU)",false), ("(A;;GA;;;CO)",false),
+            ("(A;OICIIO;GA;;;CO)",true), ("(A;;GR;;;BU)",true),
+            ("(A;;GX;;;BU)",true), ("(A;;GA;;;SY)",true)})
+        {
+            var directory = new DirectorySecurity();
+            directory.SetSecurityDescriptorSddlForm("O:BAG:BAD:(A;;FA;;;SY)"+ace);
+            Need(NativeProtectedUpdateAcl.IsProtectedDescriptor(directory)==accepted);
+        }
+        foreach (var ace in new[]{"(A;;GW;;;BU)", "(A;;GA;;;BU)"})
+        {
+            var descriptor = new FileSecurity();
+            descriptor.SetSecurityDescriptorSddlForm("O:BAG:BAD:(A;;FA;;;SY)"+ace);
+            Need(!NativeProtectedUpdateAcl.IsProtectedDescriptor(descriptor));
+        }
         Denied(() => NativeInstalledEngine.VerifyForCleanup(v,args[0]));
         Console.WriteLine("R1007_COMPILED_PIN_MANIFEST_ACL_HANDLE_PASS");
         return 0;

@@ -22,7 +22,9 @@ internal static class NativeProtectedUpdateAcl
         FileSystemRights.WriteData | FileSystemRights.AppendData |
         FileSystemRights.WriteExtendedAttributes | FileSystemRights.WriteAttributes |
         FileSystemRights.DeleteSubdirectoriesAndFiles | FileSystemRights.Delete |
-        FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership;
+        FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership |
+        (FileSystemRights)0x40000000 | // GENERIC_WRITE
+        (FileSystemRights)0x10000000;  // GENERIC_ALL
 
     private static bool TrustedWriterSid(string sid) =>
         sid is SystemSid or AdministratorsSid or TrustedInstallerSid;
@@ -46,8 +48,16 @@ internal static class NativeProtectedUpdateAcl
             if (rule.AccessControlType != AccessControlType.Allow ||
                 (rule.FileSystemRights & DangerousWriteRights) == 0)
                 continue;
-            if (rule.IdentityReference is not SecurityIdentifier sid ||
-                !TrustedWriterSid(sid.Value))
+            if (rule.IdentityReference is not SecurityIdentifier sid)
+                return false;
+            // Windows and Program Files carry an inherit-only CREATOR OWNER
+            // placeholder. It grants no access to the directory itself; the
+            // effective owner and ACEs of each child are checked separately.
+            if (security is DirectorySecurity && sid.Value == "S-1-3-0" &&
+                (rule.PropagationFlags & PropagationFlags.InheritOnly) != 0 &&
+                rule.InheritanceFlags != InheritanceFlags.None)
+                continue;
+            if (!TrustedWriterSid(sid.Value))
                 return false;
         }
         return true;
