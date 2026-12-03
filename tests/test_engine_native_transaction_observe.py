@@ -98,6 +98,18 @@ class TransactionObservation(unittest.TestCase):
         with self.assertRaisesRegex(EngineError, "DUPLICATE_JSON_KEY"):
             correlate_windows_pending_inno(self.source,self.pin,raw,self.receipt)
 
+    def test_disposable_native_vm_requires_real_service_negative_and_exact_restore(self):
+        vm = (ROOT / "tests/r846_windows_native_rollback.ps1").read_text(
+            encoding="utf-8-sig")
+        self.assertIn("R1014_REAL_SERVICE_REFUSED_PENDING_METADATA",vm)
+        self.assertIn("R1014_REJECTED_PENDING_PRESERVED_NATIVE_EVIDENCE",vm)
+        self.assertIn("R1014_EXACT_PENDING_BYTES_RESTORED",vm)
+        self.assertIn("$originalPending=[IO.File]::ReadAllBytes($pending)",vm)
+        self.assertIn("[IO.File]::WriteAllBytes($pending,$originalPending)",vm)
+        self.assertIn("installed-common-native-transaction-readonly-correlated",vm)
+        self.assertLess(vm.index("R1014_EXACT_PENDING_BYTES_RESTORED"),
+                        vm.index("R1013_REAL_SERVICE_COMMON_NATIVE_TRANSACTION_CORRELATED"))
+
     @unittest.skipUnless(os.name == "nt", "Windows CLI target only")
     def test_actual_cli_is_readonly_and_all_other_actions_reject_native_paths(self):
         with tempfile.TemporaryDirectory(prefix="dim-r1013-reconcile-") as temp:

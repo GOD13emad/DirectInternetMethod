@@ -270,6 +270,42 @@ try {
     }
     Require ((FileSha $protectedPlan) -ceq $build.manifestSha) 'R1010_RESTORED_PROTECTED_PLAN'
     $report.protectedSourcePlan=[ordered]@{pin=$build.manifestSha;driftRejected=$true;nativeEvidencePreserved=$true;exactPlanRestored=$true;publisherAuthenticated=$false}
+
+    # Actual Service negative: the native registration + ssDone still match,
+    # but the common portable validator must refuse altered pending metadata.
+    # This is isolated to the same disposable hosted VM, with exact byte
+    # restoration before normal cleanup and no product-host mutations.
+    $originalPending=[IO.File]::ReadAllBytes($pending)
+    $pendingText=[Text.Encoding]::UTF8.GetString($originalPending)
+    $prepared=[Regex]::Matches($pendingText,'"preparedUtc":"[^"]+"')
+    Require ($prepared.Count -eq 1) 'R1014_PENDING_PREPARED_UTC_UNIQUE'
+    $invalidPending=$pendingText.Replace($prepared[0].Value,'"preparedUtc":""')
+    Require ($invalidPending -cne $pendingText) 'R1014_PENDING_NEGATIVE_BYTES_DISTINCT'
+    $failure='update-finalize-failed:InvalidDataException:Installed common engine refused read-only reconciliation.'
+    Require (!(Get-Content -LiteralPath $serviceLog -Raw).Contains($failure)) 'R1014_NO_STALE_FAILURE'
+    try {
+     [IO.File]::WriteAllBytes($pending,[Text.Encoding]::UTF8.GetBytes($invalidPending))
+     Start-Service -Name 'DirectInternetMethodSvc' -ErrorAction Stop
+     (Get-Service -Name 'DirectInternetMethodSvc').WaitForStatus('Running',[TimeSpan]::FromSeconds(30))
+     $deadline=[DateTime]::UtcNow.AddSeconds(40)
+     do {
+      if((Get-Content -LiteralPath $serviceLog -Raw).Contains($failure)){break}
+      Start-Sleep -Seconds 2
+     } while([DateTime]::UtcNow -lt $deadline)
+     Require ((Get-Content -LiteralPath $serviceLog -Raw).Contains($failure)) 'R1014_REAL_SERVICE_REFUSED_PENDING_METADATA'
+     Require ((Test-Path -LiteralPath $pending) -and (Test-Path -LiteralPath $receipt) -and (Test-Path -LiteralPath $stage)) 'R1014_REJECTED_PENDING_PRESERVED_NATIVE_EVIDENCE'
+    } finally {
+     try {
+      if((Get-Service -Name 'DirectInternetMethodSvc').Status -ne 'Stopped'){
+       Stop-Service -Name 'DirectInternetMethodSvc' -ErrorAction Stop
+       (Get-Service -Name 'DirectInternetMethodSvc').WaitForStatus('Stopped',[TimeSpan]::FromSeconds(30))
+      }
+     } finally {
+      [IO.File]::WriteAllBytes($pending,$originalPending)
+     }
+    }
+    Require ([Convert]::ToHexString([IO.File]::ReadAllBytes($pending)) -ceq [Convert]::ToHexString($originalPending)) 'R1014_EXACT_PENDING_BYTES_RESTORED'
+    $report.nativeTransactionNegative=[ordered]@{nativeRecordCorruptionRejected=$true;originalBytesRestored=$true;pendingReceiptStagePreserved=$true;nativeAuthorityGranted=$false}
    }
    Start-Service -Name 'DirectInternetMethodSvc' -ErrorAction Stop
    (Get-Service -Name 'DirectInternetMethodSvc').WaitForStatus('Running',[TimeSpan]::FromSeconds(30))
