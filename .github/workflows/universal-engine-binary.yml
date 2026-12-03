@@ -6,12 +6,14 @@ on:
     paths:
       - 'installer_engine/**'
       - 'tools/dim_universal_engine_entry.py'
+      - 'tools/build_native_engine_bundle.py'
       - 'tools/test_universal_engine_frozen_smoke.py'
       - '.github/workflows/universal-engine-binary.yml'
   pull_request:
     paths:
       - 'installer_engine/**'
       - 'tools/dim_universal_engine_entry.py'
+      - 'tools/build_native_engine_bundle.py'
       - 'tools/test_universal_engine_frozen_smoke.py'
       - '.github/workflows/universal-engine-binary.yml'
   workflow_dispatch:
@@ -67,5 +69,21 @@ jobs:
         with:
           name: dim-engine-frozen-fixture-${{ runner.os }}
           path: dist/dim-universal-engine*
+          retention-days: 3
+          if-no-files-found: error
+      - name: Build sealed Windows onedir runtime candidate
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          python tools/build_native_engine_bundle.py --output (Join-Path $env:RUNNER_TEMP 'dim-native-engine-bundle') --version 1.5.7
+          if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
+      - name: Store private Windows onedir candidate (not privileged deployment)
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: dim-engine-native-runtime-Windows
+          path: ${{ runner.temp }}/dim-native-engine-bundle/
           retention-days: 3
           if-no-files-found: error
