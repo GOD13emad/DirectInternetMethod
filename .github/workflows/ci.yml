@@ -741,7 +741,7 @@ jobs:
           set -euo pipefail
           test "$R962_EXPECTED_SHA" = "$GITHUB_SHA"
           python3 -B tools/build_linux_trusted_runtime.py --output delivery/r1005-shared-bootstrap
-          printf '%s  %s\n' 'cdb6ecd5796ad29520e68fb1df569ca9e9b80a861423ee50b822945298876c06' 'delivery/r1005-shared-bootstrap/privileged_entry.py' | sha256sum --check
+          printf '%s  %s\n' 'a531c0c890497e98dba004d839b2c7717f2f5c37f1d144f63d6f84c24f00c54d' 'delivery/r1005-shared-bootstrap/privileged_entry.py' | sha256sum --check
       - name: Install standard desktop prerequisites on disposable reviewed VM
         if: github.ref == 'refs/heads/feature/universal-install-engine' && github.event_name == 'workflow_dispatch'
         shell: bash
@@ -760,6 +760,10 @@ jobs:
           # reviewed Git tree BEFORE running source as UID0.
           import os, pathlib, subprocess
           paths = ("tests/r1025_hosted_root_fd_replay_qa.py",
+                   "tests/r1026_hosted_polkit_peer_ledger_qa.py",
+                   "installer_engine/linux_protected_admission.py",
+                   "installer_engine/linux_polkit_authorization.py",
+                   "installer_engine/linux_peer_credential.py",
                    "tests/test_engine_broker_intent.py",
                    "installer_engine/linux_protected_replay.py",
                    "installer_engine/broker_replay.py",
@@ -796,6 +800,44 @@ jobs:
           PY
           test ! -e /run/dim-r1025-root-fd-replay-qa
           test ! -e /run/dim-r1025-root-fd-replay-qa-moved
+
+      - name: R1026 real OS polkit nonroot socket peer to protected replay (fixture only)
+        if: inputs.linux_shared_runtime && github.ref == 'refs/heads/feature/universal-install-engine' && github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$R962_EXPECTED_SHA" = "$GITHUB_SHA"
+          sudo -n /usr/bin/env CI=true GITHUB_ACTIONS=true GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_REF="$GITHUB_REF" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" R962_EXPECTED_SHA="$R962_EXPECTED_SHA" GITHUB_SHA="$GITHUB_SHA" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" /usr/bin/python3 -B tests/r1026_hosted_polkit_peer_ledger_qa.py | tee delivery/r1026-peer-polkit-evidence.json
+          python3 -B - <<'PY'
+          import json, pathlib, os
+          proof = json.loads(pathlib.Path("delivery/r1026-peer-polkit-evidence.json").read_bytes())
+          assert proof["source"] == os.environ["GITHUB_SHA"]
+          assert proof["status"] == "PASS_REAL_NONROOT_UNIX_PEER_POLKIT_ROOT_FD_LEDGER_FIXTURE"
+          assert proof["kernel_socket_peers"] == 1
+          assert proof["nonroot_client_uid"] > 0
+          for name in ("out_of_band_policy_mismatch_rejected",
+                       "kernel_peer_uid_mismatch_rejected",
+                       "uninstalled_action_rejected_before_write",
+                       "real_pkcheck_allowed_fixture",
+                       "pidfd_subject_alive_during_reservation",
+                       "atomic_replay_request_reserved",
+                       "duplicate_ipc_request_rejected",
+                       "synthetic_request_id_tombstoned",
+                       "root_policy_file_retired_after_qa",
+                       "vendor_policy_action_retired_after_qa"):
+              assert proof[name] is True,(name,proof[name])
+          for name in ("publisher_authenticated",
+                       "production_polkit_action_accepted",
+                       "installed_broker_trust_proven",
+                       "privileged_broker_implemented",
+                       "native_product_installation_accepted",
+                       "physical_machine_touched", "hardware_power_cut_tested"):
+              assert proof[name] is False,(name,proof[name])
+          print("R1026_REAL_KERNEL_PEER_POLKIT_ROOT_FD_REPLAY_FIXTURE_PASS")
+          PY
+          test ! -e /run/dim-r1026-peer-binding-qa
+          test ! -e /run/dim-r1026-peer-binding-fixture.sock
+          test ! -e /usr/share/polkit-1/actions/org.directinternetmethod.r1026.policy
 
       - name: Real root-owned bootstrap admission and reviewed fresh lifecycle
         shell: bash
@@ -836,6 +878,7 @@ jobs:
             delivery/r1005-shared-bootstrap/
             delivery/DirectInternetMethod_1.5.7_Linux_x86_64.zip
             delivery/r1025-root-replay-evidence.json
+            delivery/r1026-peer-polkit-evidence.json
           if-no-files-found: error
           retention-days: 7
 
