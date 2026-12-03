@@ -185,7 +185,8 @@ internal static class NativeInstalledEngine
     internal static int VerifyForCleanup(
         Version installed, string serviceDirectory,
         string? pendingPath = null, string? receiptPath = null,
-        string? transactionId = null, string? installerSha = null)
+        string? transactionId = null, string? installerSha = null,
+        bool cleanupCommitted = false)
     {
         var pin = RequiredPin(installed, typeof(NativeInstalledEngine).Assembly);
         if (pin is null) return 0; // historical <=1.5.7 route only
@@ -228,32 +229,37 @@ internal static class NativeInstalledEngine
         string? pendingSha = null;
         if (pendingPath is not null)
         {
-            if (receiptPath is null || transactionId is null || installerSha is null ||
+            if ((receiptPath is null && !cleanupCommitted) ||
+                transactionId is null || installerSha is null ||
                 !NativeInnoCompletionReceipt.Hex64(transactionId) ||
                 !NativeInnoCompletionReceipt.Hex64(installerSha))
                 throw new InvalidDataException("Common native correlation identity missing.");
             RequireFile(pendingPath);
-            RequireFile(receiptPath);
+            if (receiptPath is not null) RequireFile(receiptPath);
             // The protected OS-native journal/ssDone bytes cannot change or
             // disappear while the common engine reads the exact same paths.
             var pendingHeld = lease.Open(pendingPath, 65536, bounded: true);
-            var receiptHeld = lease.Open(receiptPath, 141);
             var pendingBytes = new byte[(int)pendingHeld.Length];
             pendingHeld.ReadExactly(pendingBytes);
             pendingSha = Convert.ToHexString(SHA256.HashData(pendingBytes));
-            var receiptBytes = new byte[141];
-            receiptHeld.ReadExactly(receiptBytes);
-            if (!receiptBytes.AsSpan().SequenceEqual(Encoding.ASCII.GetBytes(
-                "DIM-INNO-V1|" + transactionId.ToUpperInvariant() +
-                "|" + installerSha.ToUpperInvariant())))
-                throw new InvalidDataException("Common native correlation ssDone changed.");
+            if (receiptPath is not null)
+            {
+                var receiptHeld = lease.Open(receiptPath, 141);
+                var receiptBytes = new byte[141];
+                receiptHeld.ReadExactly(receiptBytes);
+                if (!receiptBytes.AsSpan().SequenceEqual(Encoding.ASCII.GetBytes(
+                    "DIM-INNO-V1|" + transactionId.ToUpperInvariant() +
+                    "|" + installerSha.ToUpperInvariant())))
+                    throw new InvalidDataException("Common native correlation ssDone changed.");
+            }
         }
         else if (receiptPath is not null || transactionId is not null ||
-                 installerSha is not null)
+                 installerSha is not null || cleanupCommitted)
             throw new InvalidDataException("Incomplete native correlation input.");
         RunReadOnlyPreflight(payload, plan.Path, plan.Pin, installed,
                              plan.Privileged, plan.User, pendingPath, receiptPath,
-                             pendingSha, transactionId, installerSha);
+                             pendingSha, transactionId, installerSha,
+                             cleanupCommitted);
         return rows.Count;
 
         void Walk(string dir)
@@ -352,7 +358,7 @@ internal static class NativeInstalledEngine
                                              int privileged, int user,
                                              string? pending, string? receipt,
                                              string? pendingSha, string? transactionId,
-                                             string? installerSha)
+                                             string? installerSha, bool cleanupCommitted)
     {
         using var identity = WindowsIdentity.GetCurrent();
         if (!identity.IsSystem)
@@ -388,12 +394,17 @@ internal static class NativeInstalledEngine
         foreach (var arg in new[] { "native-reconcile", "--platform", "windows-x86_64",
                                     "--source-manifest", manifest,
                                     "--expected-manifest-sha256", pin,
-                                    "--native-pending", pending,
-                                    "--native-receipt", receipt! })
+                                    "--native-pending", pending })
             psi.ArgumentList.Add(arg);
+        if (receipt is not null)
+        {
+            psi.ArgumentList.Add("--native-receipt");
+            psi.ArgumentList.Add(receipt);
+        }
         var reconciliation = RunFixedReadOnlyNative(psi);
         VerifyReconcileResult(reconciliation, version, pin, pendingSha!,
-                              transactionId!, installerSha!, privileged, user);
+                              transactionId!, installerSha!, privileged, user,
+                              cleanupCommitted, receipt is not null);
     }
 
     private static string RunFixedReadOnlyNative(ProcessStartInfo psi)
@@ -430,7 +441,8 @@ internal static class NativeInstalledEngine
     internal static void VerifyReconcileResult(string output, Version version,
                                                 string pin, string pendingSha,
                                                 string transactionId, string installerSha,
-                                                int privileged, int user)
+                                                int privileged, int user,
+                                                bool cleanupCommitted, bool receiptPresent)
     {
         if (output.Length is < 1 or > 8192)
             throw new InvalidDataException("Native reconciliation output bound.");
@@ -438,6 +450,7 @@ internal static class NativeInstalledEngine
         var root = doc.RootElement;
         Keys(root, "status", "platform", "version", "source_manifest_sha256",
             "pending_sha256", "transaction_id", "installer_sha256",
+            "cleanup_committed", "receipt_present",
             "scope_files", "native_installation_accepted",
             "publisher_authenticated", "native_rollback_accepted",
             "privileged_broker_implemented");
@@ -449,6 +462,11 @@ internal static class NativeInstalledEngine
             root.GetProperty("pending_sha256").GetString() != pendingSha.ToLowerInvariant() ||
             root.GetProperty("transaction_id").GetString() != transactionId.ToLowerInvariant() ||
             root.GetProperty("installer_sha256").GetString() != installerSha.ToLowerInvariant() ||
+            root.GetProperty("cleanup_committed").ValueKind !=
+                (cleanupCommitted ? JsonValueKind.True : JsonValueKind.False) ||
+            root.GetProperty("receipt_present").ValueKind !=
+                (receiptPresent ? JsonValueKind.True : JsonValueKind.False) ||
+            (!receiptPresent && !cleanupCommitted) ||
             new[] { "native_installation_accepted", "publisher_authenticated",
                     "native_rollback_accepted", "privileged_broker_implemented" }
                 .Any(name => root.GetProperty(name).ValueKind != JsonValueKind.False))

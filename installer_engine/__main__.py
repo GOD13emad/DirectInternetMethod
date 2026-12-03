@@ -63,14 +63,14 @@ def main(argv=None) -> int:
                 raise EngineError("NATIVE_RECONCILE_READONLY_OPTIONS_ONLY")
             if a.platform != "windows-x86_64" or not all((
                     a.source_manifest, a.expected_manifest_sha256,
-                    a.native_pending, a.native_receipt)):
+                    a.native_pending)):
                 raise EngineError("NATIVE_RECONCILE_WINDOWS_PINNED_SOURCES_REQUIRED")
             from .native_handoff import read_metadata
             from .native_transaction_observe import correlate_windows_pending_inno
             out = correlate_windows_pending_inno(
                 read_metadata(a.source_manifest), a.expected_manifest_sha256,
                 read_metadata(a.native_pending, 65536),
-                read_metadata(a.native_receipt, 141))
+                read_metadata(a.native_receipt, 141) if a.native_receipt else None)
         elif a.action == "native-preflight":
             if any((a.root, a.bundle, a.archive, a.archive_sha256, a.archive_kind,
                     a.destination, a.scope, a.quiesced, a.accepted, a.native_unregistered)):

@@ -20,13 +20,16 @@ HEX = frozenset("0123456789ABCDEF")
 
 
 def correlate_windows_pending_inno(
-    source: bytes, source_pin: str, pending: bytes, receipt: bytes,
+    source: bytes, source_pin: str, pending: bytes, receipt: bytes | None,
 ) -> dict:
     plan = preflight_native_manifest(source, source_pin, "windows-x86_64")
     require(type(pending) is bytes and 0 < len(pending) <= MAX_PENDING,
             "NATIVE_TRANSACTION_PENDING_SIZE_INVALID")
-    require(type(receipt) is bytes and len(receipt) == RECEIPT_LENGTH,
-            "NATIVE_TRANSACTION_SS_DONE_LENGTH")
+    require(receipt is None or type(receipt) is bytes,
+            "NATIVE_TRANSACTION_SS_DONE_TYPE")
+    if receipt is not None:
+        require(len(receipt) == RECEIPT_LENGTH,
+                "NATIVE_TRANSACTION_SS_DONE_LENGTH")
     doc = _strict_json(pending)
     fields = {"schema", "transactionId", "targetVersion", "tag",
               "installer", "sha256", "installDir", "preparedUtc"}
@@ -34,9 +37,14 @@ def correlate_windows_pending_inno(
     require(type(doc) is dict and set(doc) in allowed and
             type(doc["schema"]) is int and doc["schema"] == 2,
             "NATIVE_TRANSACTION_PENDING_SCHEMA")
-    require(doc["cleanupPhase"] == "receipt-consumed"
-            if "cleanupPhase" in doc else True,
+    committed = doc.get("cleanupPhase") == "receipt-consumed"
+    require("cleanupPhase" not in doc or committed,
             "NATIVE_TRANSACTION_CLEANUP_PHASE")
+    # Only the OS-owned native journal may carry this transition, after the
+    # native service verified ssDone and retired the exact stage. This parser
+    # observes the record; it cannot independently authenticate the writer.
+    require(receipt is not None or committed,
+            "NATIVE_TRANSACTION_MISSING_RECEIPT_REQUIRES_COMMITTED_PHASE")
     ident = doc["transactionId"]
     installer_sha = doc["sha256"]
     require(type(ident) is str and len(ident) == 64 and
@@ -65,7 +73,8 @@ def correlate_windows_pending_inno(
             1 <= len(doc["preparedUtc"]) <= 80,
             "NATIVE_TRANSACTION_METADATA_INVALID")
     expected = ("DIM-INNO-V1|" + ident + "|" + installer_sha).encode("ascii")
-    require(receipt == expected, "NATIVE_TRANSACTION_SS_DONE_MISMATCH")
+    if receipt is not None:
+        require(receipt == expected, "NATIVE_TRANSACTION_SS_DONE_MISMATCH")
     return {
         "status": STATUS,
         "platform": plan["platform"],
@@ -74,6 +83,8 @@ def correlate_windows_pending_inno(
         "pending_sha256": hash_bytes(pending),
         "transaction_id": ident.lower(),
         "installer_sha256": installer_sha.lower(),
+        "cleanup_committed": committed,
+        "receipt_present": receipt is not None,
         "scope_files": plan["scope_files"],
         "native_installation_accepted": False,
         "publisher_authenticated": False,

@@ -41,13 +41,15 @@ class TransactionObservation(unittest.TestCase):
         }
         self.receipt = ("DIM-INNO-V1|" + self.txn + "|" + self.sha).encode()
 
-    def invoke(self, doc=None, receipt=None, *, source=None, pin=None):
+    def invoke(self, doc=None, receipt=None, *, source=None, pin=None,
+               receipt_missing=False):
         pending = (json.dumps(self.pending if doc is None else doc,
                               separators=(",", ":"), sort_keys=True) + "\n").encode()
         return correlate_windows_pending_inno(
             self.source if source is None else source,
             self.pin if pin is None else pin,
-            pending, self.receipt if receipt is None else receipt)
+            pending, None if receipt_missing else
+            (self.receipt if receipt is None else receipt))
 
     def test_exact_native_pending_and_ssdone_are_observation_not_authority(self):
         result = self.invoke()
@@ -63,6 +65,17 @@ class TransactionObservation(unittest.TestCase):
             self.assertIs(result[field], False)
         done = dict(self.pending, cleanupPhase="receipt-consumed")
         self.assertEqual(self.invoke(done)["status"], STATUS)
+        committed = self.invoke(done, receipt_missing=True)
+        self.assertEqual(committed["status"], STATUS)
+        self.assertIs(committed["cleanup_committed"], True)
+        self.assertIs(committed["receipt_present"], False)
+        self.assertIs(result["cleanup_committed"], False)
+        self.assertIs(result["receipt_present"], True)
+        with self.assertRaisesRegex(EngineError,
+                "NATIVE_TRANSACTION_MISSING_RECEIPT_REQUIRES_COMMITTED_PHASE"):
+            self.invoke(receipt_missing=True)
+        with self.assertRaisesRegex(EngineError, "NATIVE_TRANSACTION_CLEANUP_PHASE"):
+            self.invoke(dict(self.pending, cleanupPhase="completed"),receipt_missing=True)
 
     def test_mutated_pending_fields_fail_without_authorization(self):
         bad = [
@@ -110,6 +123,24 @@ class TransactionObservation(unittest.TestCase):
         self.assertLess(vm.index("R1014_EXACT_PENDING_BYTES_RESTORED"),
                         vm.index("R1013_REAL_SERVICE_COMMON_NATIVE_TRANSACTION_CORRELATED"))
 
+    def test_native_committed_recovery_vm_requires_real_journal_and_service(self):
+        vm=(ROOT/"tests/r846_windows_native_rollback.ps1").read_text(
+            encoding="utf-8-sig")
+        for marker in (
+            "R1015_REAL_SERVICE_COMMITTED_BEFORE_RECEIPT_REMOVAL",
+            "R1015_PROTECTED_COMMITTED_IDENTITY",
+            "R1015_COMMITTED_STAGE_RETIRED_RECEIPT_HELD",
+            "R1015_REAL_SERVICE_COMMITTED_JOURNAL_RECOVERED",
+            "R1015_REAL_SERVICE_COMMON_COMMITTED_RECOVERY_MARKER"):
+            self.assertIn(marker,vm)
+        self.assertIn("[IO.FileShare]::Read",vm)
+        self.assertIn("receiptRemovalSimulatedAfterCommit=$true",vm)
+        self.assertIn("powerCutTested=$false",vm)
+        self.assertLess(vm.index("R1015_PROTECTED_COMMITTED_IDENTITY"),
+                        vm.index("Remove-Item -LiteralPath $receipt -ErrorAction Stop"))
+        self.assertLess(vm.index("R1015_REAL_SERVICE_COMMON_COMMITTED_RECOVERY_MARKER"),
+                        vm.index("R955_NATIVE_SERVICE_CONSUMED_TRANSACTION"))
+
     @unittest.skipUnless(os.name == "nt", "Windows CLI target only")
     def test_actual_cli_is_readonly_and_all_other_actions_reject_native_paths(self):
         with tempfile.TemporaryDirectory(prefix="dim-r1013-reconcile-") as temp:
@@ -131,14 +162,37 @@ class TransactionObservation(unittest.TestCase):
                                   capture_output=True,text=True,timeout=20)
             self.assertEqual(good.returncode,0,good.stderr)
             self.assertEqual(json.loads(good.stdout),self.invoke())
+            # Missing receipt requires a prior committed, protected OS journal.
+            without_receipt = args[:-2]
+            prepared = subprocess.run(cmd + ["native-reconcile", *without_receipt],
+                                     cwd=ROOT,capture_output=True,text=True,timeout=20)
+            self.assertEqual(prepared.returncode,3)
+            self.assertIn("MISSING_RECEIPT_REQUIRES_COMMITTED_PHASE", prepared.stderr)
+            self.assertEqual(before,{p.name:(p.read_bytes(),p.stat().st_mtime_ns)
+                                     for p in root.iterdir()})
+            committed = dict(self.pending, cleanupPhase="receipt-consumed")
+            pending.write_bytes((json.dumps(committed, separators=(",", ":"),sort_keys=True)+chr(10)).encode())
+            committed_before={p.name:(p.read_bytes(),p.stat().st_mtime_ns)
+                              for p in root.iterdir()}
+            recovered = subprocess.run(cmd + ["native-reconcile", *without_receipt],
+                                     cwd=ROOT,capture_output=True,text=True,timeout=20)
+            self.assertEqual(recovered.returncode,0,recovered.stderr)
+            self.assertEqual(json.loads(recovered.stdout),self.invoke(committed,receipt_missing=True))
+            self.assertFalse(json.loads(recovered.stdout)["native_installation_accepted"])
+            self.assertEqual(committed_before,{p.name:(p.read_bytes(),p.stat().st_mtime_ns)
+                                               for p in root.iterdir()})
+            pending.write_bytes((json.dumps(self.pending, separators=(",", ":"),sort_keys=True)+chr(10)).encode())
             for action, error in (("native-preflight","NATIVE_RECONCILE_READONLY_OPTIONS_ONLY"),
                                   ("stage","SOURCE_MANIFEST_ONLY_FOR_NATIVE_PREFLIGHT")):
                 bad = subprocess.run(cmd + [action,*args], cwd=ROOT,capture_output=True,
                                      text=True,timeout=20)
                 self.assertEqual(bad.returncode,3)
                 self.assertIn(error,bad.stderr)
-            self.assertEqual(before,{p.name:(p.read_bytes(),p.stat().st_mtime_ns)
-                                     for p in root.iterdir()})
+            self.assertEqual(pending.read_bytes(),before["pending.json"][0])
+            self.assertEqual(
+                {k:v for k,v in before.items() if k != "pending.json"},
+                {p.name:(p.read_bytes(),p.stat().st_mtime_ns)
+                 for p in root.iterdir() if p.name != "pending.json"})
 
 
 if __name__ == "__main__":

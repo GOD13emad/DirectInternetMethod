@@ -313,8 +313,59 @@ try {
    Require ($afterPid -gt 0 -and $afterPid -ne $beforePid) 'R957_NEW_NATIVE_SERVICE_PROCESS'
    Require ((Test-Path -LiteralPath $pending) -and (Test-Path -LiteralPath $receipt) -and (Test-Path -LiteralPath $stage)) 'R957_EVIDENCE_SURVIVES_RESTART_WHILE_LOCKED'
    $report.nativeServiceRestart=[ordered]@{beforePid=$beforePid;afterPid=$afterPid;lockedStagePreserved=$true;osReboot=$false}
+   # Forward VM only: retain exact native receipt across stage retirement.
+   # The real Service must commit its native journal before attempting receipt
+   # deletion; this read handle forces the documented retry boundary.
+   $receiptHold=$null
+   if($forward){
+    $receiptHold=[IO.File]::Open($receipt,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+   }
   } finally {
    $held.Dispose()
+  }
+  if($forward){
+   # R1015: commit to protected journal under a real Service, force receipt
+   # deletion to defer, stop SCM, then simulate the post-delete process-exit
+   # boundary in this owned disposable VM. No changes to product trust policy.
+   $marker='completed-inno-receipt-locked-retry-on-service-restart'
+   try {
+    Require (!(Get-Content -LiteralPath $serviceLog -Raw).Contains($marker)) 'R1015_NO_STALE_RECEIPT_LOCK'
+    $deadline=[DateTime]::UtcNow.AddSeconds(90)
+    do {
+     if((Get-Content -LiteralPath $serviceLog -Raw).Contains($marker)){break}
+     Start-Sleep -Seconds 2
+    } while([DateTime]::UtcNow -lt $deadline)
+    Require ((Get-Content -LiteralPath $serviceLog -Raw).Contains($marker)) 'R1015_REAL_SERVICE_COMMITTED_BEFORE_RECEIPT_REMOVAL'
+    $committed=Get-Content -LiteralPath $pending -Raw|ConvertFrom-Json
+    Require ($committed.cleanupPhase -ceq 'receipt-consumed' -and
+             $committed.transactionId -ceq $txn -and
+             $committed.sha256 -ceq $build.installerSha) 'R1015_PROTECTED_COMMITTED_IDENTITY'
+    Require ((Test-Path -LiteralPath $pending) -and
+             (Test-Path -LiteralPath $receipt) -and
+             !(Test-Path -LiteralPath $stage)) 'R1015_COMMITTED_STAGE_RETIRED_RECEIPT_HELD'
+    Stop-Service -Name 'DirectInternetMethodSvc' -ErrorAction Stop
+    (Get-Service -Name 'DirectInternetMethodSvc').WaitForStatus('Stopped',[TimeSpan]::FromSeconds(30))
+   } finally {
+    if($null -ne $receiptHold){$receiptHold.Dispose()}
+   }
+   # Simulate the already-tested R923 process interruption after removal of
+   # ssDone. Only this exact hosted-VM-owned receipt is deleted after commit.
+   Require ((Get-Content -LiteralPath $pending -Raw|ConvertFrom-Json).cleanupPhase -ceq 'receipt-consumed') 'R1015_RECHECK_COMMITTED_BEFORE_GUEST_RECEIPT_DELETE'
+   Remove-Item -LiteralPath $receipt -ErrorAction Stop
+   Require (!(Test-Path -LiteralPath $receipt) -and (Test-Path -LiteralPath $pending) -and
+            !(Test-Path -LiteralPath $stage)) 'R1015_MISSING_RECEIPT_COMMITTED_ONLY'
+   Start-Service -Name 'DirectInternetMethodSvc' -ErrorAction Stop
+   (Get-Service -Name 'DirectInternetMethodSvc').WaitForStatus('Running',[TimeSpan]::FromSeconds(30))
+   $deadline=[DateTime]::UtcNow.AddSeconds(90)
+   do {
+    if(!(Test-Path -LiteralPath $pending)){break}
+    Start-Sleep -Seconds 2
+   } while([DateTime]::UtcNow -lt $deadline)
+   Require (!(Test-Path -LiteralPath $pending) -and
+            !(Test-Path -LiteralPath $receipt) -and
+            !(Test-Path -LiteralPath $stage)) 'R1015_REAL_SERVICE_COMMITTED_JOURNAL_RECOVERED'
+   Require ((Get-Content -LiteralPath $serviceLog -Raw).Contains('installed-common-committed-recovery-readonly-correlated')) 'R1015_REAL_SERVICE_COMMON_COMMITTED_RECOVERY_MARKER'
+   $report.committedRecovery=[ordered]@{nativeJournalCommitted=$true;receiptRemovalSimulatedAfterCommit=$true;scmProcessRestart=$true;sharedCommonObserver=$true;powerCutTested=$false;rollbackAuthority=$false}
   }
   $deadline=[DateTime]::UtcNow.AddSeconds(90)
   do {

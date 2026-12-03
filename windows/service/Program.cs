@@ -571,16 +571,19 @@ internal static class Program
                 var nativeReceiptPresent = File.Exists(receiptPath);
                 var runtimeCount = NativeInstalledEngine.VerifyForCleanup(
                     CurrentVersion, AppContext.BaseDirectory,
-                    nativeReceiptPresent ? PendingUpdatePath : null,
+                    nativeReceiptPresent || cleanupCommitted ? PendingUpdatePath : null,
                     nativeReceiptPresent ? receiptPath : null,
-                    nativeReceiptPresent ? transactionId : null,
-                    nativeReceiptPresent ? expectedSha : null);
+                    nativeReceiptPresent || cleanupCommitted ? transactionId : null,
+                    nativeReceiptPresent || cleanupCommitted ? expectedSha : null,
+                    cleanupCommitted: cleanupCommitted);
                 if (runtimeCount > 0)
                 {
                     Log($"installed-runtime-integrity-verified:{runtimeCount}");
                     Log("installed-common-preflight-readonly-verified");
                     if (nativeReceiptPresent)
                         Log("installed-common-native-transaction-readonly-correlated");
+                    else if (cleanupCommitted)
+                        Log("installed-common-committed-recovery-readonly-correlated");
                 }
                 NativeUpdateCleanupJournal.RequireSafeStageAfterCommit(cleanupCommitted, File.Exists(stage));
                 if (File.Exists(stage))

@@ -102,24 +102,32 @@ internal static class Probe
         Denied(() => NativeInstalledEngine.VerifyPreflightResult(new string('x',8193),v,Sha(plan),4,1));
         // The shared observer cannot turn exact native evidence into a
         // privilege token. Exercise the real compiled return schema.
-        string Correlation(bool authorized=false, int count=4) => JsonSerializer.Serialize(new {
+        string Correlation(bool authorized=false, int count=4,
+                           bool committed=false, bool hasReceipt=true) => JsonSerializer.Serialize(new {
             status="READONLY_NATIVE_FINALIZATION_CORRELATED_NOT_AUTHORIZED",
             platform="windows-x86_64",version="1.5.8",
             source_manifest_sha256=Sha(plan).ToLowerInvariant(),
             pending_sha256=new string('b',64),transaction_id=new string('a',64),
             installer_sha256=new string('c',64),
+            cleanup_committed=committed, receipt_present=hasReceipt,
             scope_files=new {privileged=count,user=1},
             native_installation_accepted=authorized,publisher_authenticated=false,
             native_rollback_accepted=false,privileged_broker_implemented=false});
         var observed=Correlation();
         NativeInstalledEngine.VerifyReconcileResult(observed,v,Sha(plan),
-            new string('B',64),new string('A',64),new string('C',64),4,1);
+            new string('B',64),new string('A',64),new string('C',64),4,1,false,true);
         Denied(() => NativeInstalledEngine.VerifyReconcileResult(Correlation(true),v,Sha(plan),
-            new string('B',64),new string('A',64),new string('C',64),4,1));
+            new string('B',64),new string('A',64),new string('C',64),4,1,false,true));
         Denied(() => NativeInstalledEngine.VerifyReconcileResult(Correlation(false,3),v,Sha(plan),
-            new string('B',64),new string('A',64),new string('C',64),4,1));
+            new string('B',64),new string('A',64),new string('C',64),4,1,false,true));
         Denied(() => NativeInstalledEngine.VerifyReconcileResult(observed,v,Sha(plan),
-            new string('0',64),new string('A',64),new string('C',64),4,1));
+            new string('0',64),new string('A',64),new string('C',64),4,1,false,true));
+        NativeInstalledEngine.VerifyReconcileResult(Correlation(false,4,true,false),v,Sha(plan),
+            new string('B',64),new string('A',64),new string('C',64),4,1,true,false);
+        Denied(() => NativeInstalledEngine.VerifyReconcileResult(Correlation(false,4,false,false),v,Sha(plan),
+            new string('B',64),new string('A',64),new string('C',64),4,1,false,false));
+        Denied(() => NativeInstalledEngine.VerifyReconcileResult(Correlation(false,4,true,true),v,Sha(plan),
+            new string('B',64),new string('A',64),new string('C',64),4,1,true,false));
         var one=Manifest(member);
         Denied(() => NativeInstalledEngine.ReadManifest(one,Sha(one),v));
         // Hosted TEMP can use a DOS short-name alias or mixed separators.
@@ -224,7 +232,11 @@ class RuntimeCleanup(unittest.TestCase):
         self.assertIn("VerifyReconcileResult(reconciliation",run)
         self.assertIn('"native-reconcile", "--platform", "windows-x86_64"',run)
         self.assertIn('"--native-pending", pending',run)
-        self.assertIn('"--native-receipt", receipt!',run)
+        self.assertIn('psi.ArgumentList.Add("--native-receipt")',run)
+        self.assertIn("if (receipt is not null)",run)
+        self.assertIn("cleanupCommitted, receipt is not null",run)
+        self.assertIn("cleanupCommitted: cleanupCommitted",
+                      (SERVICE/"Program.cs").read_text("utf-8-sig"))
         self.assertIn("RunFixedReadOnlyNative(psi)",run)
         self.assertNotIn('"--accepted"',run)
         self.assertNotIn('"--root"',run)
