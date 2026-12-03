@@ -6,6 +6,8 @@ privilege elevation, file mutation outside unittest temp dirs or real updates.
 import copy
 import json
 from pathlib import Path
+import subprocess
+import sys
 import unittest
 
 from installer_engine.engine import EngineError
@@ -36,6 +38,44 @@ class NativeInstallPlanTests(unittest.TestCase):
                      {"file":"system/install_system.sh","bytes":5,
                       "sha256":"d"*64}]
         }
+
+    def test_real_windows_builder_enforces_shared_plan_before_writing_manifest(self):
+        text = (ROOT / "tests/build_windows_manifest.py").read_text("utf-8")
+        self.assertIn("from installer_engine.native_plan import windows_scoped_plan", text)
+        self.assertIn("windows_scoped_plan(m)", text)
+        self.assertIn('if sys.argv[1:] == ["--check-scoped-plan"]:', text)
+        self.assertLess(text.index("windows_scoped_plan(m)"),
+                        text.index('(W/"manifest.json").write_text('))
+
+    def test_windows_source_manifest_scope_check_never_builds_or_mutates(self):
+        artifact = ROOT / "windows/manifest.json"
+        before = (artifact.stat().st_size, artifact.stat().st_mtime_ns)
+        proc = subprocess.run(
+            [sys.executable, "-B", str(ROOT / "tests/build_windows_manifest.py"),
+             "--check-scoped-plan"],
+            cwd=ROOT, capture_output=True, text=True, timeout=20)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        receipt = json.loads(proc.stdout)
+        self.assertEqual(receipt["status"],
+                         "PASS_SHARED_WINDOWS_TWO_SCOPE_MANIFEST_PREFLIGHT_ONLY")
+        self.assertEqual(receipt["scope_files"], {"privileged": 674, "user": 7})
+        self.assertFalse(receipt["native_installation_accepted"])
+        self.assertFalse(receipt["source_bytes_verified"])
+        self.assertEqual((artifact.stat().st_size, artifact.stat().st_mtime_ns),
+                         before, "R998_READONLY_CHECK_REWROTE_WINDOWS_MANIFEST")
+
+    def test_windows_builder_rejects_unknown_mode_before_mutation(self):
+        artifact = ROOT / "windows/manifest.json"
+        before = (artifact.stat().st_size, artifact.stat().st_mtime_ns)
+        proc = subprocess.run(
+            [sys.executable, "-B", str(ROOT / "tests/build_windows_manifest.py"),
+             "--unsafe-mode"],
+            cwd=ROOT, capture_output=True, text=True, timeout=20)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("WINDOWS_MANIFEST_UNKNOWN_ACTION_REFUSED",
+                      proc.stdout + proc.stderr)
+        self.assertEqual((artifact.stat().st_size, artifact.stat().st_mtime_ns),
+                         before, "R998_UNKNOWN_MODE_REWROTE_MANIFEST")
 
     def test_windows_real_681_scopes_are_separate_native_roots(self):
         with (ROOT/"windows"/"manifest.json").open(encoding="utf8") as f:

@@ -26,13 +26,15 @@ def _unique_pairs(pairs: list[tuple[str, object]]) -> dict:
 
 
 def compile_scoped_layout(source_manifest: dict, layout_bytes: bytes,
-                          expected_layout_sha256: str) -> NativePlan:
+                          expected_layout_sha256: str, *,
+                          build_only_partial: bool = False) -> NativePlan:
     """Build code-only manifests; never infer privilege or filesystem roots.
 
     expected_layout_sha256 must be supplied out-of-band by a trusted packaging
     layer. A hash read from the same untrusted archive is not an authentication
     guarantee.
     """
+    require(type(build_only_partial) is bool, "LAYOUT_BUILD_FLAG_INVALID")
     require(type(expected_layout_sha256) is str and
             SHA_RE.fullmatch(expected_layout_sha256) is not None,
             "LAYOUT_OUT_OF_BAND_PIN_REQUIRED")
@@ -93,6 +95,11 @@ def compile_scoped_layout(source_manifest: dict, layout_bytes: bytes,
         require(type(scope) is str and
                 re.fullmatch(r"[a-z][a-z0-9_-]{0,23}", scope) is not None,
                 "LAYOUT_SCOPE_NAME")
+        # A package may describe multiple source members, but the installed
+        # managed-code protocol has exactly one OS-protected and one owner
+        # scope on both Windows and Linux. Never mint an arbitrary third root.
+        require(scope in ("privileged", "user"),
+                "LAYOUT_SCOPE_NOT_MANAGED_CODE")
         relpath(src)
         relpath(dest)
         require(type(mode) is int and mode in (0o644, 0o755),
@@ -109,6 +116,11 @@ def compile_scoped_layout(source_manifest: dict, layout_bytes: bytes,
             "path": dest, "bytes": row["bytes"],
             "sha256": row["sha256"].lower(), "mode": mode
         })
+    # Only the isolated user-local package materializer may consume one
+    # incomplete code scope. Native broker admission always requires both.
+    if not build_only_partial:
+        require(set(rows) == {"privileged", "user"},
+                "LAYOUT_EXACT_TWO_MANAGED_SCOPES_REQUIRED")
     scopes = tuple((scope, manifest_schema({
         "schema": 1, "product": PRODUCT, "version": target_version,
         "platform": platform, "files": entries,

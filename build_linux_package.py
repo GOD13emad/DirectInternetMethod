@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 from __future__ import annotations
-import hashlib,json,pathlib,zipfile,tempfile,os
+import hashlib,json,pathlib,zipfile,tempfile,os,sys
+# Packaging and shared-kernel preflight are explicit commands. An unknown
+# argument must never accidentally start the ZIP writer.
+if sys.argv[1:] not in ([], ["--check-native-layout"]):
+ raise SystemExit("LINUX_PACKAGE_UNKNOWN_ACTION_REFUSED")
 R=pathlib.Path(__file__).resolve().parent
 OUT=R/"delivery"/"DirectInternetMethod_1.5.7_Linux_x86_64.zip"
 ROOT="DirectInternetMethod_1.5.7_Linux_x86_64"
@@ -51,6 +55,26 @@ for src,dst in FILES:
  data=payload_bytes(src,dst)
  rows.append({"file":dst,"bytes":len(data),"sha256":sha_bytes(data)})
 manifest={"schema":1,"product":"Direct Internet Method","version":"1.5.7","platform":"linux-x86_64","files":rows}
+# R997: Actual release packaging reuses the SAME two-scope compilation used
+# by the universal installer. Reject layout/source drift before creating ZIP.
+# The build-time SHA verifies consistency, NOT publisher/OS authentication;
+# only the installed native broker may supply an out-of-band trusted pin.
+from installer_engine.scoped_layout import compile_scoped_layout
+layout_bytes=(R/"linux/native_layout.json").read_bytes()
+layout_sha=sha_bytes(layout_bytes)
+scoped_plan=compile_scoped_layout(manifest,layout_bytes,layout_sha)
+scope_files={name:len(doc["files"]) for name,doc in scoped_plan.scopes}
+if sys.argv[1:] == ["--check-native-layout"]:
+ print(json.dumps({
+  "status":"PASS_SHARED_TWO_SCOPE_PACKAGE_SOURCE_PREFLIGHT_ONLY",
+  "distribution_files":len(rows),
+  "scope_files":scope_files,
+  "layout_sha256":layout_sha,
+  "native_installation_accepted":False,
+  "publisher_authenticated":False,
+  "installed_paths_verified":False
+ },sort_keys=True))
+ raise SystemExit(0)
 OUT.parent.mkdir(parents=True,exist_ok=True)
 fd,tmp_name=tempfile.mkstemp(prefix="dim-build-",suffix=".zip",dir=OUT.parent)
 os.close(fd)

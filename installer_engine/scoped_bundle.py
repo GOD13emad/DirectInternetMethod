@@ -55,7 +55,10 @@ def materialize_scope_bundle(source_bundle: Path | str,
                    "sha256": f["sha256"]} for f in normalized["files"]]
     }
     data = layout_file.read_bytes()
-    plan = compile_scoped_layout(distribution, data, layout_pin)
+    # Deliberately partial for one isolated build fixture only. The actual
+    # native admission compiler still requires BOTH protected+owner scopes.
+    plan = compile_scoped_layout(distribution, data, layout_pin,
+                                 build_only_partial=True)
     scopes = dict(plan.scopes)
     require(type(scope_name) is str and scope_name in scopes,
             "SCOPED_UNKNOWN_NAME")

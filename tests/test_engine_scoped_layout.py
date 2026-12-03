@@ -8,6 +8,8 @@ import json
 from functools import lru_cache
 from pathlib import Path
 import re
+import subprocess
+import sys
 import unittest
 
 from installer_engine.engine import EngineError
@@ -66,6 +68,51 @@ class PinnedLayoutTests(unittest.TestCase):
             source if source is not None else self.source,
             blob, pin if pin is not None else good_pin)
 
+    def test_packager_source_reuses_shared_scope_compiler_before_zip_mutation(self):
+        code = (ROOT / "build_linux_package.py").read_text("utf-8")
+        self.assertIn("from installer_engine.scoped_layout import compile_scoped_layout", code)
+        self.assertIn('if sys.argv[1:] == ["--check-native-layout"]:', code)
+        self.assertLess(code.index("compile_scoped_layout("),
+                        code.index("OUT.parent.mkdir("))
+
+    def test_real_linux_packager_readonly_layout_contract(self):
+        destination = ROOT / "delivery" / "DirectInternetMethod_1.5.7_Linux_x86_64.zip"
+        before = (destination.stat().st_size, destination.stat().st_mtime_ns) \
+                 if destination.exists() else None
+        result = subprocess.run(
+            [sys.executable, "-B", str(ROOT / "build_linux_package.py"),
+             "--check-native-layout"],
+            cwd=ROOT, text=True, capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        receipt = json.loads(result.stdout)
+        self.assertEqual(receipt["status"],
+                         "PASS_SHARED_TWO_SCOPE_PACKAGE_SOURCE_PREFLIGHT_ONLY")
+        self.assertEqual(receipt["scope_files"], {"privileged": 13, "user": 8})
+        self.assertEqual(receipt["distribution_files"], 28)
+        self.assertFalse(receipt["native_installation_accepted"])
+        self.assertFalse(receipt["publisher_authenticated"])
+        self.assertFalse(receipt["installed_paths_verified"])
+        self.assertEqual(receipt["layout_sha256"],
+                         hashlib.sha256(MAPPING.read_bytes()).hexdigest().upper())
+        after = (destination.stat().st_size, destination.stat().st_mtime_ns) \
+                if destination.exists() else None
+        self.assertEqual(after, before, "R997_READONLY_PREFLIGHT_MODIFIED_INSTALLER_ZIP")
+
+    def test_unknown_linux_package_option_refuses_before_writing(self):
+        destination = ROOT / "delivery" / "DirectInternetMethod_1.5.7_Linux_x86_64.zip"
+        before = (destination.stat().st_size, destination.stat().st_mtime_ns) \
+                 if destination.exists() else None
+        result = subprocess.run(
+            [sys.executable, "-B", str(ROOT / "build_linux_package.py"),
+             "--publish-without-review"],
+            cwd=ROOT, text=True, capture_output=True, timeout=15)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("LINUX_PACKAGE_UNKNOWN_ACTION_REFUSED",
+                      result.stdout + result.stderr)
+        after = (destination.stat().st_size, destination.stat().st_mtime_ns) \
+                if destination.exists() else None
+        self.assertEqual(after, before, "R997_UNKNOWN_OPTION_MODIFIED_PACKAGE")
+
     def test_real_linux_mapping_has_all_13_protected_plus_8_user_code_files(self):
         plan = self.build()
         self.assertEqual([name for name, _ in plan.scopes], ["privileged", "user"])
@@ -74,6 +121,57 @@ class PinnedLayoutTests(unittest.TestCase):
         self.assertFalse(plan.native_adapter_accepted)
         with self.assertRaisesRegex(EngineError, "NATIVE_ADAPTER"):
             plan.require_ready_for_native_install()
+
+    def test_rogue_scope_in_pinned_layout_is_rejected_at_source_compilation(self):
+        # The shared kernel must not wait for an eventual privileged broker to
+        # discover that a source layout introduced a third/foreign install root.
+        for scope in ("admin", "system", "code", "owner", "data"):
+            layout = copy.deepcopy(self.layout)
+            layout["files"][0]["scope"] = scope
+            with self.subTest(scope=scope), self.assertRaisesRegex(
+                    EngineError, "LAYOUT_SCOPE_NOT_MANAGED_CODE"):
+                self.build(layout=layout)
+
+    def test_one_scope_layout_is_not_universal_installable(self):
+        for kept in ("user", "privileged"):
+            layout = copy.deepcopy(self.layout)
+            layout["files"] = [row for row in layout["files"]
+                               if row["scope"] == kept]
+            with self.subTest(kept=kept), self.assertRaisesRegex(
+                    EngineError, "LAYOUT_EXACT_TWO_MANAGED_SCOPES_REQUIRED"):
+                self.build(layout=layout)
+
+    def test_partial_qa_scope_is_still_refused_by_universal_broker(self):
+        layout = copy.deepcopy(self.layout)
+        layout["files"] = [row for row in layout["files"]
+                           if row["scope"] == "privileged"]
+        raw = json.dumps(layout, sort_keys=True,
+                         separators=(",", ":")).encode("utf-8")
+        partial = compile_scoped_layout(
+            self.source, raw, hashlib.sha256(raw).hexdigest(),
+            build_only_partial=True)
+        self.assertEqual(list(dict(partial.scopes)), ["privileged"])
+        _, policy, request, pb, rb = fixture_contract(partial)
+        with self.assertRaisesRegex(EngineError, "BROKER_TWO_SCOPE_LIST_REQUIRED"):
+            compare_pinned_policy_intent(
+                partial, pb, hashlib.sha256(pb).hexdigest(), rb)
+
+    def test_partial_build_flag_cannot_be_string_or_number(self):
+        raw = json.dumps(self.layout, sort_keys=True,
+                         separators=(",", ":")).encode("utf-8")
+        for value in ("true", 1, None):
+            with self.subTest(value=value), self.assertRaisesRegex(
+                    EngineError, "LAYOUT_BUILD_FLAG_INVALID"):
+                compile_scoped_layout(
+                    self.source, raw, hashlib.sha256(raw).hexdigest(),
+                    build_only_partial=value)
+
+    def test_two_scope_layout_never_claims_native_authority(self):
+        plan = self.build()
+        self.assertEqual(set(dict(plan.scopes)), {"privileged", "user"})
+        self.assertEqual(plan.source_kind,
+                         "PINNED_CODE_LAYOUT_REQUIRES_TRUSTED_NATIVE_ADAPTER")
+        self.assertIs(plan.native_adapter_accepted, False)
 
     def test_corrupt_external_layout_pin_refused(self):
         with self.assertRaisesRegex(EngineError, "LAYOUT_PIN_MISMATCH"):

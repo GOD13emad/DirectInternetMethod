@@ -1,7 +1,23 @@
 #!/usr/bin/env python3
-import hashlib,json,pathlib
+import hashlib,json,pathlib,sys
 R=pathlib.Path(__file__).resolve().parent.parent
+if sys.argv[1:] not in ([], ["--check-scoped-plan"]):
+ raise SystemExit("WINDOWS_MANIFEST_UNKNOWN_ACTION_REFUSED")
+sys.path.insert(0,str(R))
+from installer_engine.native_plan import windows_scoped_plan
 W=R/"windows"
+# Read-only source-manifest inspection: does not assert real binary digests,
+# and cannot authorize a production native install.
+if sys.argv[1:] == ["--check-scoped-plan"]:
+ m=json.loads((W/"manifest.json").read_text(encoding="utf-8-sig"))
+ plan=windows_scoped_plan(m)
+ print(json.dumps({
+  "status":"PASS_SHARED_WINDOWS_TWO_SCOPE_MANIFEST_PREFLIGHT_ONLY",
+  "scope_files":{name:len(doc["files"]) for name,doc in plan.scopes},
+  "native_installation_accepted":False,
+  "source_bytes_verified":False
+ },sort_keys=True))
+ raise SystemExit(0)
 FILES=[
 ("user","app/DirectInternetMethod.exe","app/DirectInternetMethod.exe"),
 ("user","app/DirectInternetMethod.ico","app/DirectInternetMethod.ico"),
@@ -58,5 +74,9 @@ m={
  "bundledPowerShellArchiveSha256":"02FE458BE20493FBDF43F61EA20610B811EE6C738AB1676C61B9CFCD1A33C860",
  "files":rows
 }
+# The real Windows builder now calls the SAME cross-platform source plan
+# validator before publishing its managed two-scope manifest for Inno.
+# SCM, UAC, publisher and native rollback remain separate acceptance gates.
+windows_scoped_plan(m)
 (W/"manifest.json").write_text(json.dumps(m,indent=2,ensure_ascii=False)+"\n",encoding="utf-8")
 print(json.dumps({"status":"PASS","count":len(rows),"manifestSha256":h(W/"manifest.json")},indent=2))
