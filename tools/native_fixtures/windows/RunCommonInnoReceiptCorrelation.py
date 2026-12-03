@@ -14,7 +14,7 @@ import os
 from pathlib import Path
 
 from installer_engine.broker_intent import _unique_pairs
-from installer_engine.engine import EngineError, hash_bytes, require
+from installer_engine.engine import EngineError, hash_bytes, require, version
 from installer_engine.native_plan import windows_scoped_plan
 from installer_engine.native_receipt import correlate_windows_inno_ssdone
 from installer_engine.windows_handle_bound import read_windows_pinned_small_file
@@ -24,6 +24,7 @@ def correlate_existing_vm_receipt(
     manifest: Path, manifest_pin: str, receipt_path: Path,
     native_transaction_id: str, installer_sha256: str,
     observed_baseline_service_sha256: str,
+    expected_target_version: str = "1.5.7",
 ) -> dict:
     require(os.name == "nt", "R972_NATIVE_WINDOWS_OS_REQUIRED")
     for value, label in (
@@ -40,7 +41,8 @@ def correlate_existing_vm_receipt(
     source = json.loads(source_bytes.decode("utf-8-sig"),
                         object_pairs_hook=_unique_pairs)
     plan = windows_scoped_plan(source)
-    require(plan.version == "1.5.7" and
+    require(version(expected_target_version) >= version("1.5.7") and
+            plan.version == expected_target_version and
             plan.platform == "windows-x86_64" and
             {name for name, _ in plan.scopes} == {"user", "privileged"},
             "R972_WINDOWS_NATIVE_PLAN_OR_VERSION_DRIFT")
@@ -54,7 +56,7 @@ def correlate_existing_vm_receipt(
     intent = {
         "schema": 1, "request_id": native_transaction_id.lower(),
         "platform": "windows-x86_64", "operation": "upgrade",
-        "old": "1.5.4", "new": "1.5.7",
+        "old": "1.5.4", "new": expected_target_version,
         "preimage_sha256": observed_baseline_service_sha256.lower(),
         "scope_pins": pins,
     }
@@ -83,11 +85,12 @@ def main() -> int:
     for name in ("manifest", "manifest-sha", "receipt", "transaction-id",
                  "installer-sha", "baseline-service-sha"):
         p.add_argument("--" + name, required=True)
+    p.add_argument("--target-version", default="1.5.7")
     a = p.parse_args()
     try:
         out = correlate_existing_vm_receipt(
             Path(a.manifest), a.manifest_sha, Path(a.receipt),
-            a.transaction_id, a.installer_sha, a.baseline_service_sha)
+            a.transaction_id, a.installer_sha, a.baseline_service_sha, a.target_version)
         print(json.dumps(out, sort_keys=True))
         return 0
     except (EngineError, OSError, ValueError, TypeError, KeyError) as exc:

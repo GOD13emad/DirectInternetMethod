@@ -8,6 +8,11 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      forward_engine_native:
+        description: 'Also run actual forward install/upgrade/uninstall/rollback in the disposable hosted VM'
+        required: false
+        type: boolean
+        default: false
       forward_engine_candidate_sha:
         description: 'Exact reviewed feature SHA for private Windows 1.5.8 shared engine build only'
         required: false
@@ -810,10 +815,10 @@ jobs:
           retention-days: 7
 
   windows-forward-engine-build:
-    name: windows-forward-engine-build-only
+    name: windows-forward-engine-candidate
     if: github.repository == 'GOD13emad/DirectInternetMethod' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/feature/universal-install-engine' && inputs.forward_engine_candidate_sha != '' && inputs.forward_engine_candidate_sha == github.sha
     runs-on: windows-2025
-    timeout-minutes: 45
+    timeout-minutes: 75
     env:
       R951_EXPECTED_SHA: ${{ inputs.forward_engine_candidate_sha }}
       PYTHONDONTWRITEBYTECODE: '1'
@@ -845,6 +850,20 @@ jobs:
             delivery/DirectInternetMethod_1.5.8_Windows_Setup.exe
             ${{ runner.temp }}/DIM_FORWARD_ENGINE_NATIVE/BUILD_FORWARD.json
           if-no-files-found: error
+          retention-days: 7
+      - name: Validate the exact built candidate native lifecycle
+        if: inputs.forward_engine_native
+        shell: pwsh
+        run: |
+          & pwsh -NoProfile -NonInteractive -File tests/r846_windows_native_rollback.ps1 -ForwardVersion 1.5.8
+          if($LASTEXITCODE -ne 0){throw 'FORWARD_ENGINE_NATIVE_LIFECYCLE_FAILED'}
+      - name: Retain native lifecycle receipt
+        if: always() && inputs.forward_engine_native
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-forward-engine-v158-native-${{ github.run_id }}
+          path: ${{ runner.temp }}/DIM_FORWARD_ENGINE_NATIVE/NATIVE_FORWARD.json
+          if-no-files-found: warn
           retention-days: 7
 
   windows-r980-real-postinstall-failure:

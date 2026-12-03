@@ -1,13 +1,21 @@
 [CmdletBinding()]
-param()
+param([string]$ForwardVersion='')
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 $Root=$env:GITHUB_WORKSPACE
-$Dir=Join-Path $env:RUNNER_TEMP 'DIM_R846_NATIVE'
-$Build=Join-Path $Dir 'BUILD_R846.json'
-$Result=Join-Path $Dir 'NATIVE_R846.json'
+$forward=-not [string]::IsNullOrEmpty($ForwardVersion)
+$targetVersion='1.5.7'
+if($forward){
+ if($ForwardVersion -cnotmatch '^(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})$' -or
+    ([version]$ForwardVersion) -le [version]'1.5.7' -or
+    @($ForwardVersion.Split('.')|Where-Object {[int]$_ -gt 65535}).Count -ne 0){throw 'FORWARD_NATIVE_VERSION_INVALID'}
+ $targetVersion=$ForwardVersion
+}
+$Dir=Join-Path $env:RUNNER_TEMP $(if($forward){'DIM_FORWARD_ENGINE_NATIVE'}else{'DIM_R846_NATIVE'})
+$Build=Join-Path $Dir $(if($forward){'BUILD_FORWARD.json'}else{'BUILD_R846.json'})
+$Result=Join-Path $Dir $(if($forward){'NATIVE_FORWARD.json'}else{'NATIVE_R846.json'})
 $Old=Join-Path $Dir 'DirectInternetMethod_1.5.4_Windows_Setup.exe'
-$New=Join-Path $Root 'delivery\DirectInternetMethod_1.5.7_Windows_Setup.exe'
+$New=Join-Path $Root "delivery\DirectInternetMethod_${targetVersion}_Windows_Setup.exe"
 $App=Join-Path $env:LOCALAPPDATA 'Programs\DirectInternetMethod'
 $Priv=Join-Path $env:ProgramFiles 'DirectInternetMethod\Privileged'
 $Config=Join-Path $env:ProgramData 'DirectInternetMethod\UserConfig\custom-hosts.txt'
@@ -30,12 +38,27 @@ $admin=[Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]
 if(!$admin.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'R846_ADMIN_TOKEN_REQUIRED'}
 if(!(Test-Path $Build) -or (Test-Path $Result) -or (Test-Path $Old)){throw 'R846_UNSAFE_REPLAY_OR_MISSING_BUILD'}
 $build=Get-Content $Build -Raw |ConvertFrom-Json
-if($build.status -cne 'PASS_ISOLATED_HOSTED_V157_BUILD' -or $build.head -cne $env:GITHUB_SHA){throw 'R846_BUILD_AUTHORITY'}
+$expectedStatus=if($forward){'PASS_PRIVATE_FORWARD_ENGINE_BUILD_ONLY'}else{'PASS_ISOLATED_HOSTED_V157_BUILD'}
+if($build.status -cne $expectedStatus -or $build.head -cne $env:GITHUB_SHA -or $build.version -cne $targetVersion){throw 'R846_BUILD_AUTHORITY'}
+$managedCount=681
+$protectedCount=674
+$acceptedStatus='PASS_HOSTED_NATIVE_154_TO_157_AND_BACK_154'
+if($forward){
+ if(!$reviewedCandidate -or $build.runtimeManifestSha -cnotmatch '^[A-Fa-f0-9]{64}$' -or
+    $build.nativePreflight.version -cne $targetVersion -or
+    $build.nativePreflight.source_manifest_sha256 -cne $build.manifestSha.ToLowerInvariant() -or
+    $build.nativePreflight.native_installation_accepted -ne $false -or
+    $build.nativePreflight.scope_files.user -ne 7){throw 'FORWARD_NATIVE_BUILD_AUTHORITY'}
+ $managedCount=[int]$build.manifestCount
+ $protectedCount=[int]$build.nativePreflight.scope_files.privileged
+ if($protectedCount -le 674 -or $managedCount -ne ($protectedCount+7)){throw 'FORWARD_NATIVE_COUNTS'}
+ $acceptedStatus='PASS_HOSTED_FORWARD_NATIVE_LIFECYCLE_ONLY'
+}
 if((Get-FileHash $New -Algorithm SHA256).Hash -cne $build.installerSha){throw 'R846_RC1_INSTALLER_SHA'}
 $report=[ordered]@{schema=1;revision='R846';status='FAIL_UNPROVEN';source=$env:GITHUB_SHA;
  runner='github-hosted-windows-2025';privateInstallerSha=$build.installerSha;
  publishedStableSha=$PublicSha;noReboot=$true;noPhysicalMachines=$true;
- checks=@();errors=@()}
+ checks=@();errors=@();targetVersion=$targetVersion;productionBrokerAccepted=$false}
 function Require([bool]$ok,[string]$name) {
  if(!$ok){throw ('R846_FAIL_CLOSED_'+$name)}
  $report.checks+=($name+':PASS')
@@ -141,7 +164,7 @@ try {
   Require (@(Get-ChildItem -LiteralPath $updateDir -Force).Count -eq 0) 'R955_EMPTY_TRANSACTION_DIRECTORY'
   Copy-Item -LiteralPath $New -Destination $stage
   Require ((FileSha $stage) -ceq $build.installerSha) 'R955_PINNED_STAGE'
-  $record=[ordered]@{schema=2;transactionId=$txn;targetVersion='1.5.7';tag='v1.5.7';installer=$stage;sha256=$build.installerSha;installDir=$App;preparedUtc=[DateTimeOffset]::UtcNow.ToString('O')}
+  $record=[ordered]@{schema=2;transactionId=$txn;targetVersion=$targetVersion;tag=('v'+$targetVersion);installer=$stage;sha256=$build.installerSha;installDir=$App;preparedUtc=[DateTimeOffset]::UtcNow.ToString('O')}
   $tmp=$pending+'.tmp'
   [IO.File]::WriteAllText($tmp,($record|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
   [IO.File]::Move($tmp,$pending)
@@ -168,7 +191,7 @@ try {
        '--manifest',(Join-Path $Root 'windows/manifest.json'),
        '--manifest-sha',$build.manifestSha,'--receipt',$receipt,
        '--transaction-id',$txn,'--installer-sha',$build.installerSha,
-       '--baseline-service-sha',$PublicSvc)
+       '--baseline-service-sha',$PublicSvc,'--target-version',$targetVersion)
    $correlation= & python @correlationArgs
    Require ($LASTEXITCODE -eq 0) 'R972_COMMON_INNO_RECEIPT_CORRELATION_EXIT'
    $bridge=$correlation | ConvertFrom-Json
@@ -202,34 +225,50 @@ try {
   Require (@(Get-ChildItem -LiteralPath $updateDir -Force).Count -eq 0) 'R955_NO_DUPLICATE_CACHE_OR_RECEIPT'
   Require ((Get-Service -Name 'DirectInternetMethodSvc').Status -eq 'Running') 'R955_REAL_SERVICE_RUNNING'
   $serviceLog=Join-Path $env:ProgramData 'DirectInternetMethod\service.log'
-  Require ((Get-Content -LiteralPath $serviceLog -Raw).Contains('update-complete:1.5.7:no-cache-duplicate')) 'R955_NATIVE_SERVICE_COMPLETION_LOG'
+  Require ((Get-Content -LiteralPath $serviceLog -Raw).Contains("update-complete:${targetVersion}:no-cache-duplicate")) 'R955_NATIVE_SERVICE_COMPLETION_LOG'
   $report.completedNativeHandoff=[ordered]@{exitCode=$p.ExitCode;nativeServiceCleanup=$true;stageRetained=$false;pendingRetained=$false;receiptRetained=$false;installerSha=$build.installerSha}
  }else{
   Install $New 'RC1_IN_PLACE'
  }
- [void](Registered '1.5.7')
+ [void](Registered $targetVersion)
  Require ((FileSha $Gui) -ceq $build.guiSha -and (FileSha $Svc) -ceq $build.serviceSha) 'RC1_GUI_SERVICE_PIN'
  Require ((FileSha (Join-Path $App 'manifest.json')) -ceq $build.manifestSha) 'RC1_MANIFEST_PIN'
+ if($forward){
+  & pwsh -NoProfile -NonInteractive -File (Join-Path $Root 'tests/r850_windows_privileged_manifest_attestation.ps1') -UserRoot $App -PrivilegedRoot $Priv -ExpectedVersion $targetVersion -ExpectedManifestSha256 $build.manifestSha -ExpectedManagedFiles $managedCount -ExpectedPrivilegedFiles $protectedCount -ForwardCandidate
+  Require ($LASTEXITCODE -eq 0) 'FORWARD_INSTALLED_PROTECTED_INVENTORY'
+  # Read-only verification of the full installed runtime, not execution under SYSTEM.
+  $runtime=Join-Path $Priv 'engine'
+  $runtimeCheck=& python -B -c 'import json,sys; from pathlib import Path; from installer_engine.engine import read_package; d=read_package(Path(sys.argv[1]),sys.argv[2],"windows-x86_64"); print(json.dumps({"version":d["version"],"files":len(d["files"])}))' $runtime $build.runtimeManifestSha
+  Require ($LASTEXITCODE -eq 0) 'FORWARD_RUNTIME_PINNED_READBACK'
+  $installedRuntime=$runtimeCheck|ConvertFrom-Json
+  Require ($installedRuntime.version -ceq $targetVersion -and ($installedRuntime.files+675) -eq $protectedCount) 'FORWARD_RUNTIME_EXACT_FILES'
+  $report.installedRuntime=$installedRuntime
+ }else{
  & pwsh -NoProfile -NonInteractive -File (Join-Path $Root 'tests/r850_windows_privileged_manifest_attestation.ps1') -UserRoot $App -PrivilegedRoot $Priv -ExpectedVersion '1.5.7' -ExpectedManifestSha256 $build.manifestSha -ExpectedManagedFiles 681 -ExpectedPrivilegedFiles 674
  Require ($LASTEXITCODE -eq 0) 'R850_INSTALLED_PRIVILEGED_674_SHA_MATCH'
+ }
  if($reviewedCandidate){
   # Reuse the shared engine's native read-only observer against the actual
   # Inno-installed flat roots, not synthetic current/previous directories.
   $observed= & python -B -c 'import json,sys; from installer_engine.native_readiness import windows_flat_native_postflight; print(json.dumps(windows_flat_native_postflight(*sys.argv[1:])))' (Join-Path $Root 'windows\manifest.json') $build.manifestSha $App $Priv
   Require ($LASTEXITCODE -eq 0) 'R952_SHARED_NATIVE_POSTFLIGHT_EXIT'
   $native=$observed|ConvertFrom-Json
-  Require ($native.status -ceq 'R952_WINDOWS_FLAT_NATIVE_READONLY' -and $native.verified_immutable_files.privileged -eq 674 -and $native.verified_immutable_files.user -eq 6 -and @($native.mutable_owner_members_not_hashed_to_source).Count -eq 1 -and !$native.native_installation_accepted) 'R952_SHARED_NATIVE_IMMUTABLE_680_AND_SCM'
+  Require ($native.status -ceq 'R952_WINDOWS_FLAT_NATIVE_READONLY' -and $native.verified_immutable_files.privileged -eq $protectedCount -and $native.verified_immutable_files.user -eq 6 -and @($native.mutable_owner_members_not_hashed_to_source).Count -eq 1 -and !$native.native_installation_accepted) 'R952_SHARED_NATIVE_IMMUTABLE_680_AND_SCM'
   # The actual SCM must preserve literal quotes around the complete exe path.
   Require ($native.native.scm_config.binary_command -ceq ('"'+$Svc+'"')) 'R956_SCM_EXACT_QUOTED_BINARY_PATH'
   $report.sharedEngineNativeObservation=$native
  }
- Require ((Get-Content (Join-Path $App 'RELEASE.json') -Raw|ConvertFrom-Json).version -ceq '1.5.7') 'RC1_INSTALLED_VERSION'
+ Require ((Get-Content (Join-Path $App 'RELEASE.json') -Raw|ConvertFrom-Json).version -ceq $targetVersion) 'RC1_INSTALLED_VERSION'
  Require ((FileSha $Config) -ceq $configSha -and (FileSha $Provider) -ceq $providerSha -and (FileSha $Evidence) -ceq $evidenceSha) 'IN_PLACE_USER_DATA_PRESERVED'
- $d=Registered '1.5.7'
+ $d=Registered $targetVersion
  $uninstaller=ExactRegisteredUninstaller $d
  $u=Start-Process $uninstaller -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART') -Wait -PassThru -NoNewWindow
  Require ($u.ExitCode -eq 0) 'RC1_UNINSTALL_ZERO'
  Require (!(Test-Path $Key)) 'ONE_UNINSTALLER_REMOVED_REGISTRY'
+ if($forward){
+  $runtime=Join-Path $Priv 'engine'
+  Require (!(Test-Path -LiteralPath $runtime) -or @(Get-ChildItem -LiteralPath $runtime -Force -Recurse -File).Count -eq 0) 'FORWARD_RUNTIME_UNINSTALLED_NO_DUPLICATE'
+ }
  Require ((FileSha $Config) -ceq $configSha -and (FileSha $Evidence) -ceq $evidenceSha) 'UNKNOWN_USER_DATA_SURVIVED_UNINSTALL'
  Install $Old 'STABLE_ROLLBACK_REINSTALL'
  [void](Registered '1.5.4')
@@ -237,7 +276,7 @@ try {
  Require ((FileSha $Config) -ceq $configSha -and (FileSha $Evidence) -ceq $evidenceSha) 'PRIVATE_CONFIG_PRESERVED_ROLLBACK'
  $after=Network;$report.networkAfter=$after
  Require ($before.defaultRoutes -ceq $after.defaultRoutes -and $before.dns -ceq $after.dns) 'NETWORK_BASELINE_EXACT'
- $report.status='PASS_HOSTED_NATIVE_154_TO_157_AND_BACK_154'
+ $report.status=$acceptedStatus
  $report.singleUninstaller=$true;$report.customProviderUpgradePreserved=$true;$report.dataPreserved=$true
 } catch {
  $report.status='DEGRADED_UNRESOLVED'
@@ -247,4 +286,4 @@ try {
  Write-Output ('R846_NATIVE_STATUS='+$report.status)
  Write-Output ('R846_RECEIPT_SHA256='+((Get-FileHash $Result -Algorithm SHA256).Hash))
 }
-if($report.status -ne 'PASS_HOSTED_NATIVE_154_TO_157_AND_BACK_154'){throw ('R846_NATIVE_NOT_ACCEPTED_'+($report.errors -join ';'))}
+if($report.status -ne $acceptedStatus){throw ('R846_NATIVE_NOT_ACCEPTED_'+($report.errors -join ';'))}
