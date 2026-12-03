@@ -23,12 +23,15 @@ def main(argv=None) -> int:
     parser.add_argument("action", choices=(
         "verify", "stage", "activate", "commit", "rollback",
         "uninstall-prepare", "uninstall-commit", "uninstall-abort",
-        "import-archive", "materialize-scope", "universal-selftest", "native-preflight"))
+        "import-archive", "materialize-scope", "universal-selftest", "native-preflight",
+        "native-reconcile"))
     parser.add_argument("--root", type=Path)
     parser.add_argument("--platform",
                         choices=("linux-x86_64", "windows-x86_64"), required=True)
     parser.add_argument("--bundle", type=Path)
     parser.add_argument("--source-manifest", type=Path)
+    parser.add_argument("--native-pending", type=Path)
+    parser.add_argument("--native-receipt", type=Path)
     parser.add_argument("--expected-manifest-sha256")
     parser.add_argument("--archive", type=Path)
     parser.add_argument("--archive-sha256")
@@ -49,9 +52,26 @@ def main(argv=None) -> int:
         runtime = "windows" if sys.platform == "win32" else "linux"
         if not a.platform.startswith(runtime):
             raise EngineError("TARGET_PLATFORM_NOT_THIS_HOST")
-        if a.action != "native-preflight" and a.source_manifest is not None:
+        if a.action not in ("native-preflight", "native-reconcile") and a.source_manifest is not None:
             raise EngineError("SOURCE_MANIFEST_ONLY_FOR_NATIVE_PREFLIGHT")
-        if a.action == "native-preflight":
+        if a.action != "native-reconcile" and (a.native_pending or a.native_receipt):
+            raise EngineError("NATIVE_RECONCILE_READONLY_OPTIONS_ONLY")
+        if a.action == "native-reconcile":
+            if any((a.root, a.bundle, a.archive, a.archive_sha256, a.archive_kind,
+                    a.destination, a.layout, a.layout_sha256, a.scope, a.quiesced,
+                    a.accepted, a.native_unregistered)):
+                raise EngineError("NATIVE_RECONCILE_READONLY_OPTIONS_ONLY")
+            if a.platform != "windows-x86_64" or not all((
+                    a.source_manifest, a.expected_manifest_sha256,
+                    a.native_pending, a.native_receipt)):
+                raise EngineError("NATIVE_RECONCILE_WINDOWS_PINNED_SOURCES_REQUIRED")
+            from .native_handoff import read_metadata
+            from .native_transaction_observe import correlate_windows_pending_inno
+            out = correlate_windows_pending_inno(
+                read_metadata(a.source_manifest), a.expected_manifest_sha256,
+                read_metadata(a.native_pending, 65536),
+                read_metadata(a.native_receipt, 141))
+        elif a.action == "native-preflight":
             if any((a.root, a.bundle, a.archive, a.archive_sha256, a.archive_kind,
                     a.destination, a.scope, a.quiesced, a.accepted, a.native_unregistered)):
                 raise EngineError("NATIVE_PREFLIGHT_READONLY_OPTIONS_ONLY")

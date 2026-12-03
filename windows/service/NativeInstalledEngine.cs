@@ -182,7 +182,10 @@ internal static class NativeInstalledEngine
         return (manifest, pin, privileged, user);
     }
 
-    internal static int VerifyForCleanup(Version installed, string serviceDirectory)
+    internal static int VerifyForCleanup(
+        Version installed, string serviceDirectory,
+        string? pendingPath = null, string? receiptPath = null,
+        string? transactionId = null, string? installerSha = null)
     {
         var pin = RequiredPin(installed, typeof(NativeInstalledEngine).Assembly);
         if (pin is null) return 0; // historical <=1.5.7 route only
@@ -222,8 +225,35 @@ internal static class NativeInstalledEngine
         // The fixed read-only command is the only engine operation reachable
         // here. All validated files stay read-shared, denying write/delete,
         // until the child exits. No caller-supplied executable or action.
+        string? pendingSha = null;
+        if (pendingPath is not null)
+        {
+            if (receiptPath is null || transactionId is null || installerSha is null ||
+                !NativeInnoCompletionReceipt.Hex64(transactionId) ||
+                !NativeInnoCompletionReceipt.Hex64(installerSha))
+                throw new InvalidDataException("Common native correlation identity missing.");
+            RequireFile(pendingPath);
+            RequireFile(receiptPath);
+            // The protected OS-native journal/ssDone bytes cannot change or
+            // disappear while the common engine reads the exact same paths.
+            var pendingHeld = lease.Open(pendingPath, 65536, bounded: true);
+            var receiptHeld = lease.Open(receiptPath, 141);
+            var pendingBytes = new byte[(int)pendingHeld.Length];
+            pendingHeld.ReadExactly(pendingBytes);
+            pendingSha = Convert.ToHexString(SHA256.HashData(pendingBytes));
+            var receiptBytes = new byte[141];
+            receiptHeld.ReadExactly(receiptBytes);
+            if (!receiptBytes.AsSpan().SequenceEqual(Encoding.ASCII.GetBytes(
+                "DIM-INNO-V1|" + transactionId.ToUpperInvariant() +
+                "|" + installerSha.ToUpperInvariant())))
+                throw new InvalidDataException("Common native correlation ssDone changed.");
+        }
+        else if (receiptPath is not null || transactionId is not null ||
+                 installerSha is not null)
+            throw new InvalidDataException("Incomplete native correlation input.");
         RunReadOnlyPreflight(payload, plan.Path, plan.Pin, installed,
-                             plan.Privileged, plan.User);
+                             plan.Privileged, plan.User, pendingPath, receiptPath,
+                             pendingSha, transactionId, installerSha);
         return rows.Count;
 
         void Walk(string dir)
@@ -319,7 +349,10 @@ internal static class NativeInstalledEngine
     // Called only after protected-root, identity and byte checks above.
     private static void RunReadOnlyPreflight(string payload, string manifest,
                                              string pin, Version version,
-                                             int privileged, int user)
+                                             int privileged, int user,
+                                             string? pending, string? receipt,
+                                             string? pendingSha, string? transactionId,
+                                             string? installerSha)
     {
         using var identity = WindowsIdentity.GetCurrent();
         if (!identity.IsSystem)
@@ -348,8 +381,29 @@ internal static class NativeInstalledEngine
                                     "--source-manifest", manifest,
                                     "--expected-manifest-sha256", pin })
             psi.ArgumentList.Add(arg);
+        var output = RunFixedReadOnlyNative(psi);
+        VerifyPreflightResult(output, version, pin, privileged, user);
+        if (pending is null) return;
+        psi.ArgumentList.Clear();
+        foreach (var arg in new[] { "native-reconcile", "--platform", "windows-x86_64",
+                                    "--source-manifest", manifest,
+                                    "--expected-manifest-sha256", pin,
+                                    "--native-pending", pending,
+                                    "--native-receipt", receipt! })
+            psi.ArgumentList.Add(arg);
+        var reconciliation = RunFixedReadOnlyNative(psi);
+        VerifyReconcileResult(reconciliation, version, pin, pendingSha!,
+                              transactionId!, installerSha!, privileged, user);
+    }
+
+    private static string RunFixedReadOnlyNative(ProcessStartInfo psi)
+    {
+        if (psi.ArgumentList.Count < 1 ||
+            (psi.ArgumentList[0] != "native-preflight" &&
+             psi.ArgumentList[0] != "native-reconcile"))
+            throw new InvalidDataException("Unknown common engine read-only action.");
         using var child = Process.Start(psi)
-            ?? throw new IOException("Installed common preflight could not start.");
+            ?? throw new IOException("Installed common engine could not start.");
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         try
         {
@@ -359,20 +413,52 @@ internal static class NativeInstalledEngine
             Task.WhenAll(child.WaitForExitAsync(timeout.Token), stdout, stderr)
                 .GetAwaiter().GetResult();
             if (child.ExitCode != 0 || stderr.Result.Length != 0)
-                throw new InvalidDataException("Installed common preflight refused.");
-            VerifyPreflightResult(stdout.Result, version, pin, privileged, user);
+                throw new InvalidDataException("Installed common engine refused read-only reconciliation.");
+            return stdout.Result;
         }
         finally
         {
-            // Fixed onedir preflight should not spawn children. On a timeout,
-            // terminate the invocation; do not advance native cleanup.
             if (!child.HasExited)
             {
                 child.Kill(entireProcessTree: true);
                 if (!child.WaitForExit(5000))
-                    throw new IOException("Installed common preflight did not terminate.");
+                    throw new IOException("Installed common engine did not terminate.");
             }
         }
+    }
+
+    internal static void VerifyReconcileResult(string output, Version version,
+                                                string pin, string pendingSha,
+                                                string transactionId, string installerSha,
+                                                int privileged, int user)
+    {
+        if (output.Length is < 1 or > 8192)
+            throw new InvalidDataException("Native reconciliation output bound.");
+        using var doc = JsonDocument.Parse(output);
+        var root = doc.RootElement;
+        Keys(root, "status", "platform", "version", "source_manifest_sha256",
+            "pending_sha256", "transaction_id", "installer_sha256",
+            "scope_files", "native_installation_accepted",
+            "publisher_authenticated", "native_rollback_accepted",
+            "privileged_broker_implemented");
+        if (root.GetProperty("status").GetString() !=
+                "READONLY_NATIVE_FINALIZATION_CORRELATED_NOT_AUTHORIZED" ||
+            root.GetProperty("platform").GetString() != "windows-x86_64" ||
+            root.GetProperty("version").GetString() != version.ToString(3) ||
+            root.GetProperty("source_manifest_sha256").GetString() != pin.ToLowerInvariant() ||
+            root.GetProperty("pending_sha256").GetString() != pendingSha.ToLowerInvariant() ||
+            root.GetProperty("transaction_id").GetString() != transactionId.ToLowerInvariant() ||
+            root.GetProperty("installer_sha256").GetString() != installerSha.ToLowerInvariant() ||
+            new[] { "native_installation_accepted", "publisher_authenticated",
+                    "native_rollback_accepted", "privileged_broker_implemented" }
+                .Any(name => root.GetProperty(name).ValueKind != JsonValueKind.False))
+            throw new InvalidDataException("Common native reconciliation identity drift.");
+        var counts = root.GetProperty("scope_files");
+        Keys(counts, "privileged", "user");
+        if (privileged < 1 || user < 1 ||
+            counts.GetProperty("privileged").GetInt32() != privileged ||
+            counts.GetProperty("user").GetInt32() != user)
+            throw new InvalidDataException("Common native reconciliation scope count drift.");
     }
 
     private static async Task<string> ReadBoundedAsync(StreamReader reader, CancellationToken ct)

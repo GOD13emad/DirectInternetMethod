@@ -100,6 +100,26 @@ internal static class Probe
         Denied(() => NativeInstalledEngine.VerifyPreflightResult(response.Replace("NOT_AUTHORIZED","AUTHORIZED"),v,Sha(plan),4,1));
         Denied(() => NativeInstalledEngine.VerifyPreflightResult(response.Replace(new string('a',64),new string('A',64)),v,Sha(plan),4,1));
         Denied(() => NativeInstalledEngine.VerifyPreflightResult(new string('x',8193),v,Sha(plan),4,1));
+        // The shared observer cannot turn exact native evidence into a
+        // privilege token. Exercise the real compiled return schema.
+        string Correlation(bool authorized=false, int count=4) => JsonSerializer.Serialize(new {
+            status="READONLY_NATIVE_FINALIZATION_CORRELATED_NOT_AUTHORIZED",
+            platform="windows-x86_64",version="1.5.8",
+            source_manifest_sha256=Sha(plan).ToLowerInvariant(),
+            pending_sha256=new string('b',64),transaction_id=new string('a',64),
+            installer_sha256=new string('c',64),
+            scope_files=new {privileged=count,user=1},
+            native_installation_accepted=authorized,publisher_authenticated=false,
+            native_rollback_accepted=false,privileged_broker_implemented=false});
+        var observed=Correlation();
+        NativeInstalledEngine.VerifyReconcileResult(observed,v,Sha(plan),
+            new string('B',64),new string('A',64),new string('C',64),4,1);
+        Denied(() => NativeInstalledEngine.VerifyReconcileResult(Correlation(true),v,Sha(plan),
+            new string('B',64),new string('A',64),new string('C',64),4,1));
+        Denied(() => NativeInstalledEngine.VerifyReconcileResult(Correlation(false,3),v,Sha(plan),
+            new string('B',64),new string('A',64),new string('C',64),4,1));
+        Denied(() => NativeInstalledEngine.VerifyReconcileResult(observed,v,Sha(plan),
+            new string('0',64),new string('A',64),new string('C',64),4,1));
         var one=Manifest(member);
         Denied(() => NativeInstalledEngine.ReadManifest(one,Sha(one),v));
         // Hosted TEMP can use a DOS short-name alias or mixed separators.
@@ -166,7 +186,7 @@ class RuntimeCleanup(unittest.TestCase):
     def test_service_gate_precedes_irreversible_cleanup(self):
         src=(SERVICE/"Program.cs").read_text("utf-8-sig")
         final=src.split("static void FinalizePendingUpdate()",1)[1]
-        verify=final.index("NativeInstalledEngine.VerifyForCleanup(CurrentVersion, AppContext.BaseDirectory)")
+        verify=final.index("NativeInstalledEngine.VerifyForCleanup(")
         for action in ("NativeInnoCompletionReceipt.RetireVerifiedStage(stage, expectedSha, target, tag)", "CommitReceiptConsumed(", "File.Delete(receiptPath)", "File.Delete(PendingUpdatePath)"):
             self.assertLess(verify,final.index(action))
         builder=(ROOT/"tests/r846_windows_candidate_hosted_build.ps1").read_text("utf-8-sig")
@@ -200,7 +220,12 @@ class RuntimeCleanup(unittest.TestCase):
         self.assertIn("psi.Environment.Clear()",run)
         self.assertIn('"native-preflight", "--platform", "windows-x86_64"',run)
         self.assertIn('Path.Combine(payload, "dim-universal-engine.exe")',run)
-        self.assertIn("VerifyPreflightResult(stdout.Result",run)
+        self.assertIn("VerifyPreflightResult(output",run)
+        self.assertIn("VerifyReconcileResult(reconciliation",run)
+        self.assertIn('"native-reconcile", "--platform", "windows-x86_64"',run)
+        self.assertIn('"--native-pending", pending',run)
+        self.assertIn('"--native-receipt", receipt!',run)
+        self.assertIn("RunFixedReadOnlyNative(psi)",run)
         self.assertNotIn('"--accepted"',run)
         self.assertNotIn('"--root"',run)
 

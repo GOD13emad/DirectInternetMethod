@@ -294,7 +294,8 @@ try {
    $runtimeCount=$protectedCount-675
    Require ((Get-Content -LiteralPath $serviceLog -Raw).Contains("installed-runtime-integrity-verified:$runtimeCount")) 'R1007_REAL_SERVICE_RUNTIME_INTEGRITY_LOG'
    Require ((Get-Content -LiteralPath $serviceLog -Raw).Contains('installed-common-preflight-readonly-verified')) 'R1011_REAL_SERVICE_COMMON_PREFLIGHT_COMPLETED'
-   $report.runtimeCleanupGate=[ordered]@{compilePin=$build.runtimeManifestSha;files=$runtimeCount;driftRejected=$true;nativeEvidencePreserved=$true;exactManifestRestored=$true;engineExecuted=$true;engineAction='native-preflight';nativeInstallAuthority=$false;commonTransactionAuthority=$false}
+   Require ((Get-Content -LiteralPath $serviceLog -Raw).Contains('installed-common-native-transaction-readonly-correlated')) 'R1013_REAL_SERVICE_COMMON_NATIVE_TRANSACTION_CORRELATED'
+   $report.runtimeCleanupGate=[ordered]@{compilePin=$build.runtimeManifestSha;files=$runtimeCount;driftRejected=$true;nativeEvidencePreserved=$true;exactManifestRestored=$true;engineExecuted=$true;engineAction='native-preflight';transactionIdentityObserved=$true;nativeInstallAuthority=$false;commonTransactionAuthority=$false}
   }
   $report.completedNativeHandoff=[ordered]@{exitCode=$p.ExitCode;nativeServiceCleanup=$true;stageRetained=$false;pendingRetained=$false;receiptRetained=$false;installerSha=$build.installerSha}
  }else{

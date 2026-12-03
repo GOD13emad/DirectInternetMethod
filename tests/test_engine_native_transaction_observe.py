@@ -1,0 +1,133 @@
+"""Shared native handoff observes real Inno schema, never native authority."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from installer_engine.engine import EngineError
+from installer_engine.native_transaction_observe import (
+    STATUS, correlate_windows_pending_inno,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def digest(raw: bytes) -> str:
+    return hashlib.sha256(raw).hexdigest()
+
+
+class TransactionObservation(unittest.TestCase):
+    def setUp(self):
+        manifest = json.loads((ROOT / "windows/manifest.json").read_text("utf-8-sig"))
+        manifest["version"] = "1.5.8"
+        self.source = (json.dumps(manifest, separators=(",", ":"), sort_keys=True) +
+                       "\n").encode()
+        self.pin = digest(self.source)
+        self.txn = "A" * 64
+        self.sha = "B" * 64
+        self.pending = {
+            "schema": 2, "transactionId": self.txn, "targetVersion": "1.5.8",
+            "tag": "v1.5.8",
+            "installer": r"C:\Program Files\DirectInternetMethod\Privileged\UpdateTransactions\DirectInternetMethod-update-stage.exe",
+            "sha256": self.sha,
+            "installDir": r"C:\Program Files\DirectInternetMethod",
+            "preparedUtc": "2026-12-03T08:13:52.425Z",
+        }
+        self.receipt = ("DIM-INNO-V1|" + self.txn + "|" + self.sha).encode()
+
+    def invoke(self, doc=None, receipt=None, *, source=None, pin=None):
+        pending = (json.dumps(self.pending if doc is None else doc,
+                              separators=(",", ":"), sort_keys=True) + "\n").encode()
+        return correlate_windows_pending_inno(
+            self.source if source is None else source,
+            self.pin if pin is None else pin,
+            pending, self.receipt if receipt is None else receipt)
+
+    def test_exact_native_pending_and_ssdone_are_observation_not_authority(self):
+        result = self.invoke()
+        self.assertEqual(result["status"], STATUS)
+        self.assertEqual(result["platform"], "windows-x86_64")
+        self.assertEqual(result["version"], "1.5.8")
+        self.assertEqual(result["scope_files"]["user"], 7)
+        self.assertEqual(result["source_manifest_sha256"], self.pin)
+        self.assertEqual(result["transaction_id"], self.txn.lower())
+        self.assertEqual(result["installer_sha256"], self.sha.lower())
+        for field in ("native_installation_accepted", "publisher_authenticated",
+                      "native_rollback_accepted", "privileged_broker_implemented"):
+            self.assertIs(result[field], False)
+        done = dict(self.pending, cleanupPhase="receipt-consumed")
+        self.assertEqual(self.invoke(done)["status"], STATUS)
+
+    def test_mutated_pending_fields_fail_without_authorization(self):
+        bad = [
+            (dict(self.pending, schema=True), "PENDING_SCHEMA"),
+            (dict(self.pending, transactionId="A"*63), "IDENTITY"),
+            (dict(self.pending, transactionId="a"*64), "IDENTITY"),
+            (dict(self.pending, sha256="b"*64), "INSTALLER_PIN"),
+            (dict(self.pending, targetVersion="1.5.9"), "RELEASE_TAG_DRIFT"),
+            (dict(self.pending, tag="v1.5.7"), "RELEASE_TAG_DRIFT"),
+            (dict(self.pending, cleanupPhase="pending"), "CLEANUP_PHASE"),
+            (dict(self.pending, unknown=True), "PENDING_SCHEMA"),
+            (dict(self.pending, installer=r"\\server\UpdateTransactions\DirectInternetMethod-update-stage.exe"), "STAGE_FILENAME"),
+            (dict(self.pending, installer=r"C:\Temp\..\UpdateTransactions\DirectInternetMethod-update-stage.exe"), "STAGE_FILENAME"),
+            (dict(self.pending, installer=r"C:\x\elsewhere\DirectInternetMethod-update-stage.exe"), "STAGE_FILENAME"),
+            (dict(self.pending, installer=r"C:\x\UpdateTransactions\foreign.exe"), "STAGE_FILENAME"),
+            (dict(self.pending, installDir=""), "METADATA_INVALID"),
+            (dict(self.pending, preparedUtc=""), "METADATA_INVALID"),
+        ]
+        for doc, reason in bad:
+            with self.subTest(reason=reason, doc=doc):
+                with self.assertRaisesRegex(EngineError, "NATIVE_TRANSACTION_" + reason):
+                    self.invoke(doc)
+
+    def test_wrong_receipt_source_and_duplicates_fail(self):
+        with self.assertRaisesRegex(EngineError, "SS_DONE_MISMATCH"):
+            self.invoke(receipt=("DIM-INNO-V1|" + "0"*64 + "|" + self.sha).encode())
+        with self.assertRaisesRegex(EngineError, "SS_DONE_LENGTH"):
+            self.invoke(receipt=self.receipt + b"\n")
+        with self.assertRaisesRegex(EngineError, "MANIFEST_PIN_MISMATCH"):
+            self.invoke(pin="0"*64)
+        raw = json.dumps(self.pending).encode().replace(b'{"schema": 2',
+                                 b'{"schema": 2, "schema": 2', 1)
+        with self.assertRaisesRegex(EngineError, "DUPLICATE_JSON_KEY"):
+            correlate_windows_pending_inno(self.source,self.pin,raw,self.receipt)
+
+    @unittest.skipUnless(os.name == "nt", "Windows CLI target only")
+    def test_actual_cli_is_readonly_and_all_other_actions_reject_native_paths(self):
+        with tempfile.TemporaryDirectory(prefix="dim-r1013-reconcile-") as temp:
+            root = Path(temp)
+            source = root / "manifest.json"
+            pending = root / "pending.json"
+            receipt = root / "receipt.dat"
+            source.write_bytes(self.source)
+            pending.write_bytes((json.dumps(self.pending, separators=(",", ":"), sort_keys=True)+"\n").encode())
+            receipt.write_bytes(self.receipt)
+            args = ["--platform", "windows-x86_64",
+                    "--source-manifest", str(source),
+                    "--expected-manifest-sha256", self.pin,
+                    "--native-pending", str(pending),
+                    "--native-receipt", str(receipt)]
+            before = {p.name:(p.read_bytes(),p.stat().st_mtime_ns) for p in root.iterdir()}
+            cmd = [sys.executable, "-B", "-m", "installer_engine"]
+            good = subprocess.run(cmd + ["native-reconcile", *args], cwd=ROOT,
+                                  capture_output=True,text=True,timeout=20)
+            self.assertEqual(good.returncode,0,good.stderr)
+            self.assertEqual(json.loads(good.stdout),self.invoke())
+            for action, error in (("native-preflight","NATIVE_RECONCILE_READONLY_OPTIONS_ONLY"),
+                                  ("stage","SOURCE_MANIFEST_ONLY_FOR_NATIVE_PREFLIGHT")):
+                bad = subprocess.run(cmd + [action,*args], cwd=ROOT,capture_output=True,
+                                     text=True,timeout=20)
+                self.assertEqual(bad.returncode,3)
+                self.assertIn(error,bad.stderr)
+            self.assertEqual(before,{p.name:(p.read_bytes(),p.stat().st_mtime_ns)
+                                     for p in root.iterdir()})
+
+
+if __name__ == "__main__":
+    unittest.main()
