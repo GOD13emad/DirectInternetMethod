@@ -54,8 +54,13 @@ internal static class Probe
         Denied(() => NativeInstalledEngine.ReadManifest(duplicate,Sha(duplicate),v));
         var one=Manifest(member);
         Denied(() => NativeInstalledEngine.ReadManifest(one,Sha(one),v));
-        var file=Path.Combine(args[0],"synthetic.bin");
+        // Hosted TEMP can use a DOS short-name alias or mixed separators.
+        // Match the canonical-path contract used by the real installed service.
+        var root=Path.GetFullPath(args[0]);
+        var file=Path.GetFullPath(Path.Combine(root,"synthetic.bin"));
         File.WriteAllBytes(file,new byte[]{1});
+        Denied(() => NativeInnoCompletionReceipt.OpenHeldRuntimeMember(
+            Path.Combine(root,"..",Path.GetFileName(root),"synthetic.bin"),1).Dispose());
         using (var held=NativeInnoCompletionReceipt.OpenHeldRuntimeMember(file,1))
         {
             Need(held.ReadByte()==1);
@@ -97,7 +102,7 @@ class RuntimeCleanup(unittest.TestCase):
         if not dotnet:
             self.skipTest("dotnet SDK unavailable")
         with tempfile.TemporaryDirectory(prefix="dim-r1007-runtime-probe-") as tmp:
-            d=Path(tmp)
+            d=Path(tmp).resolve(strict=True)
             includes="".join(f'<Compile Include="{escape(str(SERVICE/name))}"/>' for name in
                 ("NativeInstalledEngine.cs","NativeInnoCompletionReceipt.cs","NativeProtectedUpdateAcl.cs"))
             project=d/"Probe.csproj"
@@ -107,7 +112,7 @@ class RuntimeCleanup(unittest.TestCase):
                 '<ItemGroup>'+includes+'<AssemblyMetadata Include="DimRuntimeManifestSha256" Value="'+
                 'A'*64+'"/></ItemGroup></Project>',encoding="utf-8")
             (d/"Program.cs").write_text(PROBE,encoding="utf-8")
-            run=subprocess.run([dotnet,"run","--project",str(project),"-c","Release","-p:NuGetAudit=false","--",tmp],
+            run=subprocess.run([dotnet,"run","--project",str(project),"-c","Release","-p:NuGetAudit=false","--",str(d)],
                 cwd=ROOT,capture_output=True,text=True,timeout=110)
             self.assertEqual(run.returncode,0,run.stdout+run.stderr)
             self.assertIn("R1007_COMPILED_PIN_MANIFEST_ACL_HANDLE_PASS",run.stdout)
