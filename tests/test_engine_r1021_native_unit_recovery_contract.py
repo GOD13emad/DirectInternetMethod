@@ -54,6 +54,19 @@ class R1021Contract(unittest.TestCase):
         self.assertIn('"native_os_authorized": False', s)
         self.assertIn('"physical_power_cut_tested": False', s)
 
+    def test_activated_code_scope_is_checked_without_premature_commit(self):
+        src = GUEST.read_text("utf-8")
+        self.assertIn("slot._installed()", src)
+        self.assertIn("slot._pending()", src)
+        self.assertIn('pending["new"]', src)
+        self.assertIn("slot.previous.is_dir()", src)
+        self.assertIn("validate_slot(slot.current, record[", src)
+        self.assertIn("R1021_INFLIGHT_CODE_PENDING_DRIFT", src)
+        self.assertIn("R1021_FINALIZED_CODE_ORPHANED_SLOT", src)
+        self.assertNotIn('Engine(root, PLATFORM).verify()', src)
+        # Native version is still compared against the observed real unit.
+        self.assertIn("adapter.observed_version() != version", src)
+
     def test_native_versioned_unit_bytes_are_bounded_and_distinct(self):
         a = guest.unit_bytes("1.5.6")
         b = guest.unit_bytes("1.5.7")

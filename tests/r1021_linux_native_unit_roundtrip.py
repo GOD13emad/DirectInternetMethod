@@ -18,7 +18,7 @@ import re
 import subprocess
 import sys
 
-from installer_engine.engine import Engine, EngineError, atomic_json
+from installer_engine.engine import Engine, EngineError, atomic_json, validate_slot
 from installer_engine.native_receipt import intent_sha256
 from installer_engine.universal_install import UniversalFixtureInstaller
 
@@ -265,8 +265,28 @@ def main() -> None:
     print("R1021_BOOT_PHASE=" + phase, flush=True)
 
     def ensure(version: str | None, active: bool) -> None:
-        installed = {name: Engine(root, PLATFORM).verify().get("version")
-                     for name, root in roots.items()}
+        # An activated update MUST have protected pending + previous slots.
+        # Engine.verify() intentionally rejects that in-flight state; use
+        # exact held scope registration, pending identity and byte validation.
+        installed = {}
+        for name, root in roots.items():
+            slot = Engine(root, PLATFORM)
+            with slot.locked():
+                record = slot._installed()
+                pending = slot._pending()
+                if pending is not None:
+                    if (record != pending["new"] or
+                            not slot.previous.is_dir() or slot.staging.exists()):
+                        raise EngineError("R1021_INFLIGHT_CODE_PENDING_DRIFT")
+                elif slot.previous.exists() or slot.staging.exists():
+                    raise EngineError("R1021_FINALIZED_CODE_ORPHANED_SLOT")
+                if record is None:
+                    if slot.current.exists():
+                        raise EngineError("R1021_UNREGISTERED_CODE_PRESENT")
+                    installed[name] = None
+                else:
+                    validate_slot(slot.current, record["manifest"])
+                    installed[name] = record["manifest"]["version"]
         if set(installed.values()) != {version}:
             raise EngineError("R1021_CODE_VERSION_SPLIT")
         if adapter.observed_version() != version or adapter.active() != active:
