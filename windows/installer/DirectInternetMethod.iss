@@ -474,6 +474,12 @@ begin
   // Only check metadata here; never execute Python/onefile from elevated temp.
   try
     ExtractTemporaryFile('dim-forward-manifest.json');
+    ExtractTemporaryFile('dim-forward-plan.sha256');
+    if UpperCase(GetSHA256OfFile(ExpandConstant('{tmp}\dim-forward-plan.sha256'))) <> UpperCase(GetSHA256OfString('{#DIMForwardManifestSHA}')) then
+    begin
+      Result := 'Shared native manifest pin metadata mismatch.';
+      exit;
+    end;
     if UpperCase(GetSHA256OfFile(ExpandConstant('{tmp}\dim-forward-manifest.json'))) <> UpperCase('{#DIMForwardManifestSHA}') then
     begin
       Result := 'Shared native manifest preflight digest mismatch.';

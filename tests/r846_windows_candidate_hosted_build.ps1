@@ -95,6 +95,12 @@ if($forward){
        $nativePreflight.version -cne $buildVersion -or $nativePreflight.source_manifest_sha256 -cne $manifestPin.ToLowerInvariant() -or
        $nativePreflight.native_installation_accepted -ne $false -or $nativePreflight.scope_files.user -ne 7 -or
        $nativePreflight.scope_files.privileged -ne (674+1+$runtimeRows.Count)){throw 'FORWARD_SHARED_PREFLIGHT_RECEIPT_DRIFT'}
+    # Non-self-referential installation metadata; Setup also embeds this pin.
+    $planPinPath=Join-Path $Root 'windows\engine-plan.sha256'
+    $pinBytes=[Text.Encoding]::ASCII.GetBytes($manifestPin)
+    $pinStream=[IO.File]::Open($planPinPath,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+    try {$pinStream.Write($pinBytes,0,$pinBytes.Length);$pinStream.Flush($true)} finally {$pinStream.Dispose()}
+    if([IO.File]::ReadAllText($planPinPath,[Text.Encoding]::ASCII) -cne $manifestPin){throw 'FORWARD_PLAN_PIN_WRITE_DRIFT'}
     & $iscc /Qp "/DDIMForwardVersion=$buildVersion" "/DDIMForwardManifestSHA=$manifestPin" (Join-Path $Root 'windows\installer\DirectInternetMethod.iss')
 }else{
     if(@($m.files).Count -ne 681){throw 'RC1_MANIFEST_IDENTITY'}

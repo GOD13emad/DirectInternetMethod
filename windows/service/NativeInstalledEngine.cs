@@ -80,6 +80,89 @@ internal static class NativeInstalledEngine
         return result;
     }
 
+    // Check installer-owned plan identity and bind it to the independent
+    // compile-time runtime pin. The common planner validates the complete
+    // source schema at build time. This does not authenticate a publisher.
+    internal static void VerifySourcePlan(byte[] raw, string pin, Version version,
+                                          string runtimePin, int runtimeManifestBytes,
+                                          IReadOnlyDictionary<string, Member> members)
+    {
+        if (raw.Length is < 1 or > (1 << 21) ||
+            !NativeInnoCompletionReceipt.Hex64(pin) ||
+            !Convert.ToHexString(SHA256.HashData(raw)).Equals(pin, StringComparison.Ordinal))
+            throw new InvalidDataException("Installed source plan pin mismatch.");
+        using var doc = JsonDocument.Parse(raw);
+        var root = doc.RootElement;
+        Keys(root, "schema", "product", "version", "architecture", "offlineRuntime",
+            "normalRunRequiresAdmin", "installOrPrivilegedUpgradeRequiresAdmin",
+            "directUpdate", "bundledPowerShellVersion", "bundledPowerShellArchiveSha256", "files");
+        if (root.GetProperty("schema").GetInt32() != 2 ||
+            root.GetProperty("product").GetString() != "Direct Internet Method" ||
+            root.GetProperty("version").GetString() != version.ToString(3))
+            throw new InvalidDataException("Installed source plan identity mismatch.");
+        var rows = root.GetProperty("files");
+        if (rows.GetArrayLength() is < 2 or > 5000)
+            throw new InvalidDataException("Installed source plan inventory invalid.");
+        var runtimeRows = rows.EnumerateArray().Where(row =>
+        {
+            Keys(row, "scope", "file", "source", "bytes", "sha256");
+            return string.Equals(row.GetProperty("file").GetString(), "engine/manifest.json",
+                                 StringComparison.OrdinalIgnoreCase);
+        }).ToArray();
+        if (runtimeRows.Length != 1 ||
+            runtimeRows[0].GetProperty("file").GetString() != "engine/manifest.json" ||
+            runtimeRows[0].GetProperty("scope").GetString() != "privileged" ||
+            runtimeRows[0].GetProperty("source").GetString() != "engine-runtime/manifest.json" ||
+            runtimeRows[0].GetProperty("bytes").GetInt32() != runtimeManifestBytes ||
+            !string.Equals(runtimeRows[0].GetProperty("sha256").GetString(), runtimePin,
+                           StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Installed source plan runtime binding mismatch.");
+        var expected = new HashSet<string>(members.Keys, StringComparer.OrdinalIgnoreCase);
+        foreach (var row in rows.EnumerateArray())
+        {
+            var name = row.GetProperty("file").GetString() ?? "";
+            if (!name.StartsWith("engine/", StringComparison.OrdinalIgnoreCase)) continue;
+            if (name == "engine/manifest.json") continue;
+            const string prefix = "engine/payload/";
+            if (!name.StartsWith(prefix, StringComparison.Ordinal) ||
+                !expected.Remove(name[prefix.Length..]) ||
+                !members.TryGetValue(name[prefix.Length..], out var member) ||
+                name != prefix + member.Path ||
+                row.GetProperty("scope").GetString() != "privileged" ||
+                row.GetProperty("source").GetString() != "engine-runtime/payload/" + member.Path ||
+                row.GetProperty("bytes").GetInt32() != member.Bytes ||
+                !string.Equals(row.GetProperty("sha256").GetString(), member.Sha256,
+                               StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Installed source plan runtime member drift.");
+        }
+        if (expected.Count != 0)
+            throw new InvalidDataException("Installed source plan runtime members missing.");
+    }
+
+    private static void VerifyProtectedSourcePlan(string root, Version version,
+                                                   string runtimePin, int runtimeManifestBytes,
+                                                   IReadOnlyDictionary<string, Member> members)
+    {
+        var directory = Path.Combine(root, "engine-plan");
+        RequireDirectory(directory);
+        var manifest = Path.Combine(directory, "manifest.json");
+        var pinPath = Path.Combine(directory, "manifest.sha256");
+        var entries = Directory.EnumerateFileSystemEntries(directory).Take(3).ToArray();
+        if (entries.Length != 2 || !entries.Contains(manifest, StringComparer.Ordinal) ||
+            !entries.Contains(pinPath, StringComparer.Ordinal))
+            throw new InvalidDataException("Installed source plan inventory mismatch.");
+        RequireFile(manifest);
+        RequireFile(pinPath);
+        using var heldPin = NativeInnoCompletionReceipt.OpenHeldRuntimeMember(pinPath, 64);
+        using var heldPlan = NativeInnoCompletionReceipt.OpenHeldRuntimeMember(manifest, 1 << 21, bounded: true);
+        var pinBytes = new byte[64];
+        heldPin.ReadExactly(pinBytes);
+        var pin = System.Text.Encoding.ASCII.GetString(pinBytes);
+        var raw = new byte[(int)heldPlan.Length];
+        heldPlan.ReadExactly(raw);
+        VerifySourcePlan(raw, pin, version, runtimePin, runtimeManifestBytes, members);
+    }
+
     internal static int VerifyForCleanup(Version installed, string serviceDirectory)
     {
         var pin = RequiredPin(installed, typeof(NativeInstalledEngine).Assembly);
@@ -100,6 +183,7 @@ internal static class NativeInstalledEngine
         var raw = new byte[(int)heldManifest.Length];
         heldManifest.ReadExactly(raw);
         var rows = ReadManifest(raw, pin, installed);
+        VerifyProtectedSourcePlan(root, installed, pin, raw.Length, rows);
         var remaining = new HashSet<string>(rows.Keys, StringComparer.OrdinalIgnoreCase);
         var directories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var name in rows.Keys)

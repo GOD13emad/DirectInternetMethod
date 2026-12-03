@@ -52,6 +52,34 @@ internal static class Probe
         }
         var duplicate=Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(raw).Replace("\"schema\":1","\"schema\":1,\"schema\":1"));
         Denied(() => NativeInstalledEngine.ReadManifest(duplicate,Sha(duplicate),v));
+        // Source-plan metadata is distinct from the user copy and is bound
+        // to the independently pinned runtime manifest and its full inventory.
+        var members=NativeInstalledEngine.ReadManifest(raw,Sha(raw),v);
+        byte[] Plan(string runtimeSha, int length, bool omitMember=false)
+        {
+            var files = new List<object>{
+                new {scope="privileged",file="engine/manifest.json",source="engine-runtime/manifest.json",bytes=length,sha256=runtimeSha},
+                new {scope="user",file="app/GUI.exe",source="app/GUI.exe",bytes=1,sha256=Sha(new byte[]{1})}};
+            foreach (var m in members.Values)
+                if (!omitMember || m.Path!="dim-universal-engine.exe")
+                    files.Add(new {scope="privileged",file="engine/payload/"+m.Path,
+                        source="engine-runtime/payload/"+m.Path,bytes=m.Bytes,sha256=m.Sha256});
+            return JsonSerializer.SerializeToUtf8Bytes(
+                new { schema=2, product="Direct Internet Method", version="1.5.8",
+                    architecture="test", offlineRuntime=true, normalRunRequiresAdmin=false,
+                    installOrPrivilegedUpgradeRequiresAdmin=true, directUpdate=new object(),
+                    bundledPowerShellVersion="test", bundledPowerShellArchiveSha256=new string('A',64), files });
+        }
+        var plan=Plan(Sha(raw),raw.Length);
+        NativeInstalledEngine.VerifySourcePlan(plan,Sha(plan),v,Sha(raw),raw.Length,members);
+        Denied(() => NativeInstalledEngine.VerifySourcePlan(plan,new string('0',64),v,Sha(raw),raw.Length,members));
+        Denied(() => NativeInstalledEngine.VerifySourcePlan(plan,Sha(plan),new Version(1,5,9,0),Sha(raw),raw.Length,members));
+        Denied(() => NativeInstalledEngine.VerifySourcePlan(plan,Sha(plan),v,new string('B',64),raw.Length,members));
+        Denied(() => NativeInstalledEngine.VerifySourcePlan(plan,Sha(plan),v,Sha(raw),raw.Length+1,members));
+        var missing=Plan(Sha(raw),raw.Length,true);
+        Denied(() => NativeInstalledEngine.VerifySourcePlan(missing,Sha(missing),v,Sha(raw),raw.Length,members));
+        var changed=Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(plan).Replace("engine/payload/_internal/python.dll","engine/payload/other.dll"));
+        Denied(() => NativeInstalledEngine.VerifySourcePlan(changed,Sha(changed),v,Sha(raw),raw.Length,members));
         var one=Manifest(member);
         Denied(() => NativeInstalledEngine.ReadManifest(one,Sha(one),v));
         // Hosted TEMP can use a DOS short-name alias or mixed separators.
@@ -95,6 +123,19 @@ class RuntimeCleanup(unittest.TestCase):
         builder=(ROOT/"tests/r846_windows_candidate_hosted_build.ps1").read_text("utf-8-sig")
         self.assertLess(builder.index("tools/build_native_engine_bundle.py"),builder.index("dotnet publish windows/service/"))
         self.assertIn("-p:DimRuntimeManifestSha256=$runtimePin",builder)
+
+    def test_source_plan_authority_is_protected_installer_metadata(self):
+        inc=(ROOT/"windows/installer/ForwardEngineFiles.inc").read_text("utf-8-sig")
+        self.assertIn(r'Privileged\engine-plan',inc)
+        self.assertIn('DestName: "manifest.sha256"',inc)
+        inno=(ROOT/"windows/installer/DirectInternetMethod.iss").read_text("utf-8-sig")
+        marker=inno.index("Shared native manifest pin metadata mismatch.")
+        self.assertLess(marker,inno.index("  StopCtrldServiceIfOwned();",marker))
+        native=(SERVICE/"NativeInstalledEngine.cs").read_text("utf-8-sig")
+        self.assertIn('Path.Combine(root, "engine-plan")',native)
+        self.assertIn("VerifyProtectedSourcePlan(root, installed, pin, raw.Length, rows)",native)
+        self.assertIn("OpenHeldRuntimeMember(pinPath, 64)",native)
+        self.assertIn("OpenHeldRuntimeMember(manifest, 1 << 21, bounded: true)",native)
 
     @unittest.skipUnless(os.name=="nt","Win32 handle/ACL behavior")
     def test_actual_compiled_runtime_verifier(self):

@@ -238,6 +238,38 @@ try {
      }
     }
     Require ((FileSha $runtimeManifest) -ceq $build.runtimeManifestSha) 'R1007_RESTORED_EXACT_RUNTIME_PIN'
+    # Same disposable VM: verify the protected source-plan identity, then
+    # demonstrate that actual service cleanup refuses corrupt plan bytes.
+    $protectedPlan=Join-Path $Priv 'engine-plan/manifest.json'
+    $protectedPin=Join-Path $Priv 'engine-plan/manifest.sha256'
+    Require ((FileSha $protectedPlan) -ceq $build.manifestSha -and
+             [IO.File]::ReadAllText($protectedPin,[Text.Encoding]::ASCII) -ceq $build.manifestSha) 'R1010_PROTECTED_PLAN_EXACT'
+    $originalPlan=[IO.File]::ReadAllBytes($protectedPlan)
+    $failure='update-finalize-failed:InvalidDataException:Installed source plan pin mismatch.'
+    Require (!(Get-Content -LiteralPath $serviceLog -Raw).Contains($failure)) 'R1010_NO_STALE_FAILURE'
+    try {
+     [IO.File]::WriteAllBytes($protectedPlan,[byte[]]($originalPlan+10))
+     Start-Service -Name 'DirectInternetMethodSvc' -ErrorAction Stop
+     (Get-Service -Name 'DirectInternetMethodSvc').WaitForStatus('Running',[TimeSpan]::FromSeconds(30))
+     $deadline=[DateTime]::UtcNow.AddSeconds(40)
+     do {
+      if((Get-Content -LiteralPath $serviceLog -Raw).Contains($failure)){break}
+      Start-Sleep -Seconds 2
+     } while([DateTime]::UtcNow -lt $deadline)
+     Require ((Get-Content -LiteralPath $serviceLog -Raw).Contains($failure)) 'R1010_REAL_SERVICE_REFUSED_PROTECTED_PLAN_DRIFT'
+     Require ((Test-Path -LiteralPath $pending) -and (Test-Path -LiteralPath $receipt) -and (Test-Path -LiteralPath $stage)) 'R1010_PLAN_DRIFT_PRESERVES_EVIDENCE'
+    } finally {
+     try {
+      if((Get-Service -Name 'DirectInternetMethodSvc').Status -ne 'Stopped'){
+       Stop-Service -Name 'DirectInternetMethodSvc' -ErrorAction Stop
+       (Get-Service -Name 'DirectInternetMethodSvc').WaitForStatus('Stopped',[TimeSpan]::FromSeconds(30))
+      }
+     } finally {
+      [IO.File]::WriteAllBytes($protectedPlan,$originalPlan)
+     }
+    }
+    Require ((FileSha $protectedPlan) -ceq $build.manifestSha) 'R1010_RESTORED_PROTECTED_PLAN'
+    $report.protectedSourcePlan=[ordered]@{pin=$build.manifestSha;driftRejected=$true;nativeEvidencePreserved=$true;exactPlanRestored=$true;publisherAuthenticated=$false}
    }
    Start-Service -Name 'DirectInternetMethodSvc' -ErrorAction Stop
    (Get-Service -Name 'DirectInternetMethodSvc').WaitForStatus('Running',[TimeSpan]::FromSeconds(30))
@@ -305,6 +337,8 @@ try {
  if($forward){
   $runtime=Join-Path $Priv 'engine'
   Require (!(Test-Path -LiteralPath $runtime) -or @(Get-ChildItem -LiteralPath $runtime -Force -Recurse -File).Count -eq 0) 'FORWARD_RUNTIME_UNINSTALLED_NO_DUPLICATE'
+  $planDir=Join-Path $Priv 'engine-plan'
+  Require (!(Test-Path -LiteralPath $planDir) -or @(Get-ChildItem -LiteralPath $planDir -Force -Recurse -File).Count -eq 0) 'R1010_PLAN_UNINSTALLED_NO_DUPLICATE'
  }
  Require ((FileSha $Config) -ceq $configSha -and (FileSha $Evidence) -ceq $evidenceSha) 'UNKNOWN_USER_DATA_SURVIVED_UNINSTALL'
  Install $Old 'STABLE_ROLLBACK_REINSTALL'
