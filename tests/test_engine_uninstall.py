@@ -5,7 +5,7 @@ import tempfile
 import unittest
 
 from installer_engine.engine import Engine, EngineError
-from test_engine import PLATFORM, bundle
+from tests.test_engine import PLATFORM, bundle
 
 class UninstallTransactionTests(unittest.TestCase):
     def setUp(self):
