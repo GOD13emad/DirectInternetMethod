@@ -33,8 +33,11 @@ internal static class NativeProtectedUpdateAcl
     /// Restriction is intentionally stronger than an effective-access
     /// calculation; an explicit DENY does not rescue an unsafe ALLOW.
     /// </summary>
-    internal static bool IsProtectedDescriptor(DirectorySecurity security)
+    internal static bool IsProtectedDescriptor(FileSystemSecurity security)
     {
+        var raw = new RawSecurityDescriptor(security.GetSecurityDescriptorBinaryForm(), 0);
+        if ((raw.ControlFlags & ControlFlags.DiscretionaryAclPresent) == 0 ||
+            raw.DiscretionaryAcl is null) return false;
         var owner = security.GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
         if (owner is null || !TrustedWriterSid(owner.Value)) return false;
         var rules = security.GetAccessRules(true, true, typeof(SecurityIdentifier));
@@ -48,6 +51,23 @@ internal static class NativeProtectedUpdateAcl
                 return false;
         }
         return true;
+    }
+
+    internal static bool IsProtectedExistingFile(string path)
+    {
+        if (!OperatingSystem.IsWindows() || !File.Exists(path)) return false;
+        try
+        {
+            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                return false;
+            return IsProtectedDescriptor(new FileInfo(path).GetAccessControl(
+                AccessControlSections.Owner | AccessControlSections.Access));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
+                                   or ArgumentException or SystemException)
+        {
+            return false;
+        }
     }
 
     internal static bool IsProtectedExistingDirectory(string path)

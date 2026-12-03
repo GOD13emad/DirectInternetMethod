@@ -43,7 +43,15 @@ if($LASTEXITCODE -ne 0){throw 'PWSH_BUNDLE_PREP_FAILED'}
 if((Get-FileHash (Join-Path $Root 'windows\vendor\pwsh\pwsh.exe') -Algorithm SHA256).Hash -cne 'BFB46AF89433268872DDB43D1CA7A3F433452EE91ED356A9786940F90118E285'){throw 'PWSH_BUNDLE_SHA'}
 & dotnet publish windows/gui/DirectInternetMethod.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -p:ContinuousIntegrationBuild=true -o $gstage @versionArgs
 if($LASTEXITCODE -ne 0){throw 'GUI_PUBLISH_FAILED'}
-& dotnet publish windows/service/DirectInternetMethod.Service.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -p:ContinuousIntegrationBuild=true -o $sstage @versionArgs
+$runtimePin=$null
+$serviceArgs=@($versionArgs)
+if($forward){
+    & python -B tools/build_native_engine_bundle.py --output $runtime --version $buildVersion
+    if($LASTEXITCODE -ne 0){throw 'FORWARD_RUNTIME_BUILD_FAILED'}
+    $runtimePin=(Get-FileHash (Join-Path $runtime 'manifest.json') -Algorithm SHA256).Hash
+    $serviceArgs+=("-p:DimRuntimeManifestSha256=$runtimePin")
+}
+& dotnet publish windows/service/DirectInternetMethod.Service.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -p:ContinuousIntegrationBuild=true -o $sstage @serviceArgs
 if($LASTEXITCODE -ne 0){throw 'SERVICE_PUBLISH_FAILED'}
 $gb=Join-Path $gstage 'DirectInternetMethod.exe';$sb=Join-Path $sstage 'DirectInternetMethod.Service.exe'
 if(!(Test-Path $gb) -or !(Test-Path $sb)){throw 'RC1_BINARIES_MISSING'}
@@ -52,7 +60,6 @@ $test=Start-Process $sb -ArgumentList '--console-selftest' -Wait -PassThru -NoNe
 if($test.ExitCode -ne 0){throw ('SERVICE_SELFTEST_'+$test.ExitCode)}
 Copy-Item $gb $gt
 Copy-Item $sb $st
-$runtimePin=$null
 $nativePreflight=$null
 if($forward){
     foreach($exe in @($gt,$st)){
@@ -63,9 +70,7 @@ if($forward){
     $r.status='PRIVATE_FORWARD_ENGINE_BUILD_UNPUBLISHED_UNPROVEN'
     $r.exactNextAction='Validate actual native install, runtime custody, rollback and recovery before release.'
     [IO.File]::WriteAllText((Join-Path $Root 'windows\RELEASE.json'),(($r|ConvertTo-Json -Depth 30)+"`n"),[Text.UTF8Encoding]::new($false))
-    & python -B tools/build_native_engine_bundle.py --output $runtime --version $buildVersion
-    if($LASTEXITCODE -ne 0){throw 'FORWARD_RUNTIME_BUILD_FAILED'}
-    $runtimePin=(Get-FileHash (Join-Path $runtime 'manifest.json') -Algorithm SHA256).Hash
+    if((Get-FileHash (Join-Path $runtime 'manifest.json') -Algorithm SHA256).Hash -cne $runtimePin){throw 'FORWARD_RUNTIME_PIN_CHANGED'}
     & python -B tests/build_windows_manifest.py --forward-runtime-sha256 $runtimePin
 }else{
     & python -B tests/build_windows_manifest.py

@@ -207,6 +207,38 @@ try {
    Stop-Service -Name 'DirectInternetMethodSvc' -ErrorAction Stop
    (Get-Service -Name 'DirectInternetMethodSvc').WaitForStatus('Stopped',[TimeSpan]::FromSeconds(30))
    Require ((Test-Path -LiteralPath $pending) -and (Test-Path -LiteralPath $receipt) -and (Test-Path -LiteralPath $stage)) 'R957_EVIDENCE_SURVIVES_STOP'
+   if($forward){
+    # Disposable VM only. Negative test changes only the exact manifest bytes,
+    # never executable code or ACLs. Restore in finally before resuming.
+    $runtimeManifest=Join-Path $Priv 'engine/manifest.json'
+    Require ((FileSha $runtimeManifest) -ceq $build.runtimeManifestSha) 'R1007_ORIGINAL_RUNTIME_PIN'
+    $original=[IO.File]::ReadAllBytes($runtimeManifest)
+    $logBefore=Get-Content -LiteralPath $serviceLog -Raw
+    $failure='update-finalize-failed:InvalidDataException:Runtime manifest pin mismatch.'
+    Require (!$logBefore.Contains($failure)) 'R1007_NO_STALE_FAILURE'
+    try {
+     [IO.File]::WriteAllBytes($runtimeManifest,[byte[]]($original+10))
+     Start-Service -Name 'DirectInternetMethodSvc' -ErrorAction Stop
+     (Get-Service -Name 'DirectInternetMethodSvc').WaitForStatus('Running',[TimeSpan]::FromSeconds(30))
+     $deadline=[DateTime]::UtcNow.AddSeconds(40)
+     do {
+      if((Get-Content -LiteralPath $serviceLog -Raw).Contains($failure)){break}
+      Start-Sleep -Seconds 2
+     } while([DateTime]::UtcNow -lt $deadline)
+     Require ((Get-Content -LiteralPath $serviceLog -Raw).Contains($failure)) 'R1007_REAL_SERVICE_REFUSED_RUNTIME_DRIFT'
+     Require ((Test-Path -LiteralPath $pending) -and (Test-Path -LiteralPath $receipt) -and (Test-Path -LiteralPath $stage)) 'R1007_DRIFT_PRESERVES_NATIVE_EVIDENCE'
+    } finally {
+     try {
+      if((Get-Service -Name 'DirectInternetMethodSvc').Status -ne 'Stopped'){
+       Stop-Service -Name 'DirectInternetMethodSvc' -ErrorAction Stop
+       (Get-Service -Name 'DirectInternetMethodSvc').WaitForStatus('Stopped',[TimeSpan]::FromSeconds(30))
+      }
+     } finally {
+      [IO.File]::WriteAllBytes($runtimeManifest,$original)
+     }
+    }
+    Require ((FileSha $runtimeManifest) -ceq $build.runtimeManifestSha) 'R1007_RESTORED_EXACT_RUNTIME_PIN'
+   }
    Start-Service -Name 'DirectInternetMethodSvc' -ErrorAction Stop
    (Get-Service -Name 'DirectInternetMethodSvc').WaitForStatus('Running',[TimeSpan]::FromSeconds(30))
    $afterPid=(Get-CimInstance Win32_Service -Filter "Name='DirectInternetMethodSvc'").ProcessId
@@ -226,6 +258,11 @@ try {
   Require ((Get-Service -Name 'DirectInternetMethodSvc').Status -eq 'Running') 'R955_REAL_SERVICE_RUNNING'
   $serviceLog=Join-Path $env:ProgramData 'DirectInternetMethod\service.log'
   Require ((Get-Content -LiteralPath $serviceLog -Raw).Contains("update-complete:${targetVersion}:no-cache-duplicate")) 'R955_NATIVE_SERVICE_COMPLETION_LOG'
+  if($forward){
+   $runtimeCount=$protectedCount-675
+   Require ((Get-Content -LiteralPath $serviceLog -Raw).Contains("installed-runtime-integrity-verified:$runtimeCount")) 'R1007_REAL_SERVICE_RUNTIME_INTEGRITY_LOG'
+   $report.runtimeCleanupGate=[ordered]@{compilePin=$build.runtimeManifestSha;files=$runtimeCount;driftRejected=$true;nativeEvidencePreserved=$true;exactManifestRestored=$true;engineExecuted=$false}
+  }
   $report.completedNativeHandoff=[ordered]@{exitCode=$p.ExitCode;nativeServiceCleanup=$true;stageRetained=$false;pendingRetained=$false;receiptRetained=$false;installerSha=$build.installerSha}
  }else{
   Install $New 'RC1_IN_PLACE'

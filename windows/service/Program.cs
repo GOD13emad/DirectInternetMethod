@@ -566,6 +566,10 @@ internal static class Program
                     expectedSha.Length != 64 || !expectedSha.All(Uri.IsHexDigit))
                     throw new CryptographicException("Foreign staging path or invalid pending checksum.");
 
+                // Forward builds must verify the installed runtime against
+                // the independent compile-time pin before retiring evidence.
+                var runtimeCount = NativeInstalledEngine.VerifyForCleanup(CurrentVersion, AppContext.BaseDirectory);
+                if (runtimeCount > 0) Log($"installed-runtime-integrity-verified:{runtimeCount}");
                 NativeUpdateCleanupJournal.RequireSafeStageAfterCommit(cleanupCommitted, File.Exists(stage));
                 if (File.Exists(stage))
                 {

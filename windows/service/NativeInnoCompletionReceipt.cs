@@ -177,6 +177,19 @@ internal static class NativeInnoCompletionReceipt
         }
     }
 
+    // Read-only, bounded runtime member custody. Callers establish parent ACL
+    // and leaf identity first; this method never grants execution authority.
+    internal static FileStream OpenHeldRuntimeMember(string path, int limit, bool bounded = false)
+    {
+        if (!OperatingSystem.IsWindows() || !Path.IsPathFullyQualified(path) ||
+            !string.Equals(path, Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase) ||
+            limit < (bounded ? 1 : 0) || limit > (1 << 30))
+            throw new InvalidDataException("Runtime member path or size bound invalid.");
+        var handle = OpenHeldExact(path, limit, writable: false, bounded: bounded);
+        try { return new FileStream(handle, FileAccess.Read); }
+        catch { handle.Dispose(); throw; }
+    }
+
     private static SafeFileHandle OpenHeldExact(string expectedPath, int exactBytes, bool writable,
                                                 bool bounded = false)
     {
