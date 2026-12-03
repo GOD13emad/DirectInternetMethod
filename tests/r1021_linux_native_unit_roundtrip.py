@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 
@@ -27,6 +28,7 @@ PHASE = Path("/state/r1021-phase.json")
 STORE = Path("/state/r1021-native")
 RECEIPT = STORE / "native-receipt.json"
 RESTORED = STORE / "native-restored.json"
+RESTORE_PLAN = STORE / "native-restore-plan.json"
 UNIT = "dim-r1021-native-fixture.service"
 UNIT_PATH = Path("/etc/systemd/system") / UNIT
 UNIT_ENABLE = Path("/etc/systemd/system/dim-r1020.target.wants") / UNIT
@@ -96,7 +98,8 @@ class RealSystemdFixtureAdapter:
     def __init__(self) -> None:
         require_guest()
         STORE.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if STORE.stat().st_uid != 0:
+        if (STORE.is_symlink() or STORE.stat().st_uid != 0 or
+                stat.S_IMODE(STORE.stat().st_mode) != 0o700):
             raise RuntimeError("R1021_NATIVE_STORE_NOT_ROOT")
         self.complete_on_apply = True
 
@@ -105,8 +108,12 @@ class RealSystemdFixtureAdapter:
             raise EngineError("R1021_NATIVE_UNIT_SYMLINK_REFUSED")
         if not UNIT_PATH.exists():
             return None
-        if not UNIT_PATH.is_file() or UNIT_PATH.stat().st_uid != 0:
+        if not UNIT_PATH.is_file():
             raise EngineError("R1021_NATIVE_UNIT_OWNER_REFUSED")
+        st = UNIT_PATH.stat()
+        if (st.st_uid != 0 or st.st_gid != 0 or st.st_nlink != 1 or
+                stat.S_IMODE(st.st_mode) != 0o644):
+            raise EngineError("R1023_NATIVE_UNIT_OWNER_MODE_LINK_DRIFT")
         contents = UNIT_PATH.read_bytes()
         for v in VERSION_LIST:
             if contents == unit_bytes(v):
@@ -119,7 +126,9 @@ class RealSystemdFixtureAdapter:
 
     def enabled(self) -> bool:
         if UNIT_ENABLE.is_symlink():
-            if os.readlink(UNIT_ENABLE) != "/etc/systemd/system/" + UNIT:
+            st = UNIT_ENABLE.lstat()
+            if (st.st_uid != 0 or st.st_gid != 0 or
+                    os.readlink(UNIT_ENABLE) != "/etc/systemd/system/" + UNIT):
                 raise EngineError("R1021_NATIVE_ENABLE_SYMLINK_DRIFT")
             return True
         if UNIT_ENABLE.exists():
@@ -171,6 +180,7 @@ class RealSystemdFixtureAdapter:
             raise EngineError("R1021_NATIVE_FOREIGN_TEMP")
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
         with os.fdopen(fd, "wb") as stream:
+            os.fchmod(stream.fileno(), 0o644)
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
@@ -204,14 +214,35 @@ class RealSystemdFixtureAdapter:
     def completed(self, _intent: dict) -> bytes | None:
         return RECEIPT.read_bytes() if RECEIPT.exists() else None
 
-    def restore(self, snapshot: bytes, intent: dict) -> None:
-        doc = json.loads(snapshot)
+    @staticmethod
+    def _checked_preimage(snapshot: bytes, intent: dict) -> dict:
+        # The whole original native unit registration and running/stopped
+        # state are part of the durable common-engine preimage digest.
+        # This is fixture custody, not OS publisher authentication.
+        if (type(snapshot) is not bytes or
+                not (1 <= len(snapshot) <= 8192) or
+                hashlib.sha256(snapshot).hexdigest() != intent["preimage_sha256"]):
+            raise EngineError("R1023_NATIVE_PREIMAGE_PIN_MISMATCH")
+        from installer_engine.broker_intent import _unique_pairs
+        try:
+            doc = json.loads(snapshot.decode("ascii"),
+                             object_pairs_hook=_unique_pairs)
+        except (ValueError, UnicodeError, EngineError) as exc:
+            raise EngineError("R1021_NATIVE_PREIMAGE_SCHEMA_INVALID") from exc
         if (type(doc) is not dict or set(doc) !=
                 {"schema", "version", "unit_sha256", "unit_b64",
                  "enabled", "active"} or
-                type(doc["schema"]) is not int or doc["schema"] != 1):
+                type(doc["schema"]) is not int or doc["schema"] != 1 or
+                type(doc["enabled"]) is not bool or
+                type(doc["active"]) is not bool or
+                type(doc["unit_sha256"]) is not str or
+                type(doc["unit_b64"]) is not str):
             raise EngineError("R1021_NATIVE_PREIMAGE_SCHEMA_INVALID")
-        before = base64.b64decode(doc["unit_b64"].encode("ascii"), validate=True)
+        try:
+            before = base64.b64decode(doc["unit_b64"].encode("ascii"),
+                                      validate=True)
+        except (ValueError, UnicodeError) as exc:
+            raise EngineError("R1021_NATIVE_PREIMAGE_SCHEMA_INVALID") from exc
         if (doc["version"] not in (None, *VERSION_LIST) or
                 before != (unit_bytes(doc["version"]) if doc["version"] else b"") or
                 hashlib.sha256(before).hexdigest() != doc["unit_sha256"] or
@@ -220,6 +251,20 @@ class RealSystemdFixtureAdapter:
                 (doc["version"] is None and
                  (doc["enabled"] is not False or doc["active"] is not False))):
             raise EngineError("R1021_NATIVE_PREIMAGE_IDENTITY_DRIFT")
+        return doc
+
+    def restore(self, snapshot: bytes, intent: dict) -> None:
+        doc = self._checked_preimage(snapshot, intent)
+        # Journal must persist BEFORE native OS mutation. If this worker dies
+        # after restoring the old unit but before restarting its old service,
+        # a fresh worker must recover the ORIGINAL running/stopped state,
+        # not silently start a previously stopped service.
+        atomic_json(RESTORE_PLAN, {
+            "schema": 1,
+            "intent_sha256": intent_sha256(intent),
+            "preimage_sha256": intent["preimage_sha256"],
+            "snapshot_b64": base64.b64encode(snapshot).decode("ascii"),
+        })
         self.quiesce()
         self._write(doc["version"])
         RECEIPT.unlink(missing_ok=True)
@@ -228,13 +273,41 @@ class RealSystemdFixtureAdapter:
             raise EngineError("R1021_NATIVE_RESTORE_VERSION_DRIFT")
 
     def resume_restored(self, old_version: str | None, intent: dict) -> None:
-        if self.observed_version() != old_version:
+        if (RESTORE_PLAN.is_symlink() or not RESTORE_PLAN.is_file() or
+                RESTORE_PLAN.stat().st_uid != 0 or
+                RESTORE_PLAN.stat().st_nlink != 1 or
+                stat.S_IMODE(RESTORE_PLAN.stat().st_mode) != 0o600 or
+                RESTORE_PLAN.stat().st_size > 16384):
+            raise EngineError("R1023_NATIVE_RESTORE_PLAN_UNTRUSTED")
+        from installer_engine.engine import load_json
+        record = load_json(RESTORE_PLAN)
+        if (type(record) is not dict or
+                set(record) != {"schema", "intent_sha256",
+                                "preimage_sha256", "snapshot_b64"} or
+                type(record["schema"]) is not int or record["schema"] != 1 or
+                record["intent_sha256"] != intent_sha256(intent) or
+                record["preimage_sha256"] != intent["preimage_sha256"] or
+                type(record["snapshot_b64"]) is not str):
+            raise EngineError("R1023_NATIVE_RESTORE_PLAN_INTENT_MISMATCH")
+        try:
+            original = base64.b64decode(record["snapshot_b64"].encode("ascii"),
+                                        validate=True)
+        except (ValueError, UnicodeError) as exc:
+            raise EngineError("R1023_NATIVE_RESTORE_PLAN_BYTES_INVALID") from exc
+        doc = self._checked_preimage(original, intent)
+        if self.observed_version() != old_version or doc["version"] != old_version:
             raise EngineError("R1021_NATIVE_RESTORED_VERSION_INVALID")
-        if old_version is not None and not self.active():
+        if (old_version is not None and
+                self.enabled() is not doc["enabled"]):
+            raise EngineError("R1023_NATIVE_RESTORED_ENABLE_DRIFT")
+        if doc["active"] and not self.active():
             call("start", UNIT)
-        if old_version is not None and not self.active():
-            raise EngineError("R1021_NATIVE_RESTORED_SERVICE_NOT_RUNNING")
+        if self.active() is not doc["active"]:
+            raise EngineError("R1023_NATIVE_RESTORED_RUN_STATE_DRIFT")
         atomic_json(RESTORED, json.loads(self._receipt(intent, "restored")))
+        # Completion is durable BEFORE optional private preimage retirement.
+        RESTORE_PLAN.unlink()
+        fsync_dir(STORE)
 
     def restored(self, _intent: dict) -> bytes | None:
         return RESTORED.read_bytes() if RESTORED.exists() else None
@@ -295,6 +368,64 @@ def main() -> None:
             raise EngineError("R1021_NATIVE_SYSTEMD_UNIT_NOT_REGISTERED")
         if shared.USER_DATA.exists() and shared.USER_DATA.read_bytes() != USER_BYTES:
             raise EngineError("R1021_OWNER_DATA_CHANGED")
+
+    # Separate R1023 opt-in native preimage test. The original R1021/R1022
+    # four-boot phase protocol stays completely unchanged by default.
+    if Path("/opt/dim/r1023_stopped_baseline.flag").is_file():
+        if phase == "initial":
+            engine.begin(shared.sources("1.5.6"))
+            engine.activate()
+            engine.commit()
+            shared.USER_DATA.parent.mkdir(parents=True, exist_ok=True)
+            shared.USER_DATA.write_bytes(USER_BYTES)
+            adapter.quiesce()  # Original user requested the OS service STOPPED.
+            ensure("1.5.6", False)
+            engine.begin(shared.sources("1.5.7"))
+            old_snapshot = json.loads(
+                base64.b64decode(engine._load()["preimage_b64"]))
+            if (old_snapshot["version"] != "1.5.6" or
+                    old_snapshot["active"] is not False):
+                raise EngineError("R1023_ORIGINAL_STOPPED_PREIMAGE_NOT_RECORDED")
+            adapter.complete_on_apply = False
+            engine.activate()
+            ensure("1.5.7", True)
+            if engine._load()["phase"] != "activated" or RECEIPT.exists():
+                raise EngineError("R1023_INFLIGHT_NATIVE_RECEIPT_UNEXPECTED")
+            atomic_json(PHASE, {
+                "schema": 1, "phase": "stopped-rollback-required", "boot": 1,
+                "native_os_authorized": False})
+            os.sync()
+            print("R1023_GUEST_BOOT1_STOPPED_BASELINE_NATIVE_UPDATE_PENDING",
+                  flush=True)
+        elif phase == "stopped-rollback-required":
+            engine.recover()
+            ensure("1.5.6", False)
+            if engine.journal.exists() or engine.code.path.exists():
+                raise EngineError("R1023_STOPPED_ROLLBACK_LEFT_JOURNAL")
+            if RESTORE_PLAN.exists() or RESTORE_PLAN.is_symlink():
+                raise EngineError("R1023_STOPPED_ROLLBACK_LEFT_PREIMAGE_COPY")
+            engine.begin_uninstall()
+            engine.apply_uninstall()
+            engine.finish_uninstall()
+            ensure(None, False)
+            if adapter.enabled() or UNIT_PATH.exists() or engine.journal.exists():
+                raise EngineError("R1023_STOPPED_UNINSTALL_NATIVE_RESIDUAL")
+            atomic_json(PHASE, {
+                "schema": 1, "phase": "complete", "boot": 2,
+                "native_os_authorized": False,
+                "physical_power_cut_tested": False,
+                "real_linux_systemd_native_unit_tested": True,
+                "original_stopped_native_state_restored": True,
+                "os_native_product_installation_accepted": False})
+            os.sync()
+            print(
+                "R1023_GUEST_BOOT2_STOPPED_NATIVE_BASELINE_RESTORED_AND_UNINSTALLED",
+                flush=True)
+        else:
+            raise RuntimeError("R1023_UNEXPECTED_STOPPED_BASELINE_PHASE")
+        print("R1023_NATIVE_ORIGINAL_STOPPED_STATE_RECOVERED_FIXTURE_ONLY",
+              flush=True)
+        return
 
     if phase == "initial":
         engine.begin(shared.sources("1.5.6"))

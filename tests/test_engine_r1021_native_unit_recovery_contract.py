@@ -1,7 +1,9 @@
 """R1021: independent source and security guard for real systemd fixture QA."""
 from __future__ import annotations
 
+import base64
 import hashlib
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -9,6 +11,7 @@ import unittest
 
 from tools import r1021_firecracker_systemd_native_rollback_qa as qa
 from tests import r1021_linux_native_unit_roundtrip as guest
+from installer_engine.engine import EngineError
 
 ROOT = Path(__file__).resolve().parents[1]
 GUEST = ROOT / "tests/r1021_linux_native_unit_roundtrip.py"
@@ -66,6 +69,64 @@ class R1021Contract(unittest.TestCase):
         self.assertNotIn('Engine(root, PLATFORM).verify()', src)
         # Native version is still compared against the observed real unit.
         self.assertIn("adapter.observed_version() != version", src)
+
+    def test_stopped_native_service_preimage_is_pinned_and_strictly_typed(self):
+        unit = guest.unit_bytes("1.5.6")
+        doc = {"schema": 1, "version": "1.5.6",
+               "unit_sha256": hashlib.sha256(unit).hexdigest(),
+               "unit_b64": base64.b64encode(unit).decode("ascii"),
+               "enabled": True, "active": False}
+        def verify(candidate, *, pin_override=None):
+            raw = (json.dumps(candidate, sort_keys=True,
+                              separators=(",", ":")) + "\n").encode("ascii")
+            intent = {
+                "old": "1.5.6",
+                "preimage_sha256": (
+                    pin_override if pin_override is not None else
+                    hashlib.sha256(raw).hexdigest())}
+            return guest.RealSystemdFixtureAdapter._checked_preimage(raw, intent)
+        self.assertIs(verify(doc)["active"], False)
+        with self.assertRaisesRegex(EngineError, "R1023_NATIVE_PREIMAGE_PIN_MISMATCH"):
+            verify(doc, pin_override="0" * 64)
+        for key, changed in (
+                ("active", "false"),
+                ("enabled", 1),
+                ("unit_sha256", "0" * 64),
+                ("unit_b64", "not-base64"),
+                ("version", "1.5.7")):
+            invalid = dict(doc, **{key: changed})
+            with self.subTest(key=key):
+                with self.assertRaises(EngineError):
+                    verify(invalid)
+
+    def test_r1023_persists_original_native_run_state_before_restore(self):
+        s = GUEST.read_text("utf-8")
+        start = s.index("    def restore(self, snapshot: bytes, intent: dict)")
+        end = s.index("    def restored(self, _intent: dict)", start)
+        native = s[start:end]
+        self.assertIn("atomic_json(RESTORE_PLAN,", native)
+        self.assertLess(native.index("atomic_json(RESTORE_PLAN,"),
+                        native.index("self.quiesce()"))
+        self.assertIn('record["intent_sha256"] != intent_sha256(intent)', native)
+        self.assertIn('record["preimage_sha256"] != intent["preimage_sha256"]', native)
+        self.assertIn('if doc["active"] and not self.active():', native)
+        self.assertIn('if self.active() is not doc["active"]:', native)
+        self.assertLess(
+            native.index('atomic_json(RESTORED,'),
+            native.index('RESTORE_PLAN.unlink()'))
+        self.assertIn("R1023_NATIVE_RESTORED_RUN_STATE_DRIFT", native)
+        self.assertIn('"original_stopped_native_state_restored": True', s)
+        r = RUNNER.read_text("utf-8")
+        self.assertIn('p.add_argument("--stopped-baseline"', r)
+        self.assertEqual(len(qa.STOP_MARKERS), 2)
+        self.assertEqual(qa.STOP_PHASES,
+                         ("stopped-rollback-required", "complete"))
+        self.assertIn(
+            "PASS_REAL_SYSTEMD_ORIGINAL_STOPPED_PREIMAGE_AFTER_VM_RESTART_FIXTURE",
+            r)
+        self.assertIn('"original_stopped_native_state_restored": stopped_baseline', r)
+        self.assertIn('"hardware_power_cut_tested": False', r)
+        self.assertIn('"native_product_installation_accepted": False', r)
 
     def test_native_versioned_unit_bytes_are_bounded_and_distinct(self):
         a = guest.unit_bytes("1.5.6")

@@ -24,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools import r1017_firecracker_coldboot_qa as core
 from tools import r1020_firecracker_systemd_coldboot_qa as systemd
 
-GUEST_SCRIPT_SHA256 = "5996756e75ebea6c14dd08f20aed3feefcfc2a57b94d4380dc3c3efdff9ace51"
+GUEST_SCRIPT_SHA256 = "c45893b92d20ecbb5983e03e0bf6cc983ee487bb05ee26dc42c7cc9ce7d88063"
 MARKERS = (
     "R1021_BOOT1_NATIVE_UNIT_UPDATED_WITHOUT_RECEIPT",
     "R1021_BOOT2_NATIVE_RESTORED_FORWARD_COMMIT_CUT",
@@ -32,6 +32,11 @@ MARKERS = (
     "R1021_BOOT4_NATIVE_UNIT_UNINSTALLED_DATA_RETAINED",
 )
 PHASES = ("rollback-required", "forward-required", "remove-required", "complete")
+STOP_MARKERS = (
+    "R1023_GUEST_BOOT1_STOPPED_BASELINE_NATIVE_UPDATE_PENDING",
+    "R1023_GUEST_BOOT2_STOPPED_NATIVE_BASELINE_RESTORED_AND_UNINSTALLED",
+)
+STOP_PHASES = ("stopped-rollback-required", "complete")
 
 
 def terminate_owned_vmm_after_guest_sync(
@@ -54,7 +59,7 @@ def terminate_owned_vmm_after_guest_sync(
                 if all(token in current for token in (
                         "R1020_ACTUAL_SYSTEMD_ROOT_SERVICE_SUPERVISOR_VERIFIED",
                         "R1021_REAL_SYSTEMD_PID1_ROOT_CGROUP_VERIFIED",
-                        "R1021_NATIVE_SYSTEMD_CODE_TRANSACTION_PASS_SCOPE_FIXTURE_ONLY",
+                        success,
                         marker)):
                     break
                 if child.poll() is not None:
@@ -73,7 +78,8 @@ def terminate_owned_vmm_after_guest_sync(
 
 
 def run(source: Path, fc_archive: Path, kernel: Path, rootfs: Path,
-        reviewed_sha: str, *, abrupt_vm_exit: bool = False) -> dict:
+        reviewed_sha: str, *, abrupt_vm_exit: bool = False,
+        stopped_baseline: bool = False) -> dict:
     if (sys.platform != "linux" or platform.machine() != "x86_64" or
             os.geteuid() == 0 or not os.access("/dev/kvm", os.R_OK | os.W_OK)):
         raise RuntimeError("R1021_UNPRIVILEGED_LINUX_KVM_ONLY")
@@ -104,6 +110,9 @@ def run(source: Path, fc_archive: Path, kernel: Path, rootfs: Path,
             prefix="dim-r1021-native-systemd-", dir="/var/tmp") as tmp:
         scratch = Path(tmp)
         guest = systemd.build_guest(scratch, source, rootfs)
+        if stopped_baseline:
+            with (guest / "opt/dim/r1023_stopped_baseline.flag").open("xb") as f:
+                f.write(b"R1023_AUTHORIZED_DISPOSABLE_GUEST_ONLY\n")
         if abrupt_vm_exit:
             # Owned guest-only unit; hold after the worker finishes syncing
             # journal and native systemd state, so host SIGKILL is deterministic.
@@ -148,7 +157,13 @@ def run(source: Path, fc_archive: Path, kernel: Path, rootfs: Path,
         cfg_path = scratch / "fc.json"
         cfg_path.write_text(json.dumps(cfg, sort_keys=True), encoding="utf-8")
         boots = []
-        for boot, (marker, phase) in enumerate(zip(MARKERS, PHASES), 1):
+        markers = STOP_MARKERS if stopped_baseline else MARKERS
+        phases = STOP_PHASES if stopped_baseline else PHASES
+        success = (
+            "R1023_NATIVE_ORIGINAL_STOPPED_STATE_RECOVERED_FIXTURE_ONLY"
+            if stopped_baseline else
+            "R1021_NATIVE_SYSTEMD_CODE_TRANSACTION_PASS_SCOPE_FIXTURE_ONLY")
+        for boot, (marker, phase) in enumerate(zip(markers, phases), 1):
             try:
                 serial = (
                     terminate_owned_vmm_after_guest_sync(
@@ -167,7 +182,7 @@ def run(source: Path, fc_archive: Path, kernel: Path, rootfs: Path,
             for needed in (
                 "R1020_ACTUAL_SYSTEMD_ROOT_SERVICE_SUPERVISOR_VERIFIED",
                 "R1021_REAL_SYSTEMD_PID1_ROOT_CGROUP_VERIFIED",
-                "R1021_NATIVE_SYSTEMD_CODE_TRANSACTION_PASS_SCOPE_FIXTURE_ONLY",
+                success,
                 marker,
                 ("R1021_REAL_SYSTEMD_PID1_ROOT_CGROUP_VERIFIED" if abrupt_vm_exit
                  else "Firecracker exiting successfully")):
@@ -189,12 +204,16 @@ def run(source: Path, fc_archive: Path, kernel: Path, rootfs: Path,
             })
         after = json.loads(core.command(
             ["debugfs", "-R", "cat /state/r1021-phase.json", str(disk)]))
-        if (after != {
-                "schema": 1, "phase": "complete", "boot": 4,
-                "native_os_authorized": False,
-                "physical_power_cut_tested": False,
-                "real_linux_systemd_native_unit_tested": True,
-                "os_native_product_installation_accepted": False}):
+        expected_final = {
+            "schema": 1, "phase": "complete",
+            "boot": 2 if stopped_baseline else 4,
+            "native_os_authorized": False,
+            "physical_power_cut_tested": False,
+            "real_linux_systemd_native_unit_tested": True,
+            "os_native_product_installation_accepted": False}
+        if stopped_baseline:
+            expected_final["original_stopped_native_state_restored"] = True
+        if after != expected_final:
             raise RuntimeError("R1021_FINAL_NATIVE_RECEIPT_DRIFT")
         owner = core.command(
             ["debugfs", "-R",
@@ -222,9 +241,11 @@ def run(source: Path, fc_archive: Path, kernel: Path, rootfs: Path,
         return {
             "schema": 1,
             "status": (
-                "PASS_REAL_SYSTEMD_NATIVE_UNIT_AFTER_FORCED_VM_EXITS_FIXTURE"
-                if abrupt_vm_exit else
-                "PASS_REAL_SYSTEMD_NATIVE_UNIT_AND_COMMON_CODE_RECOVERY_FIXTURE"),
+                "PASS_REAL_SYSTEMD_ORIGINAL_STOPPED_PREIMAGE_AFTER_VM_RESTART_FIXTURE"
+                if stopped_baseline else
+                ("PASS_REAL_SYSTEMD_NATIVE_UNIT_AFTER_FORCED_VM_EXITS_FIXTURE"
+                 if abrupt_vm_exit else
+                 "PASS_REAL_SYSTEMD_NATIVE_UNIT_AND_COMMON_CODE_RECOVERY_FIXTURE")),
             "source": reviewed_sha,
             "firecracker_sha256": core.FIRECRACKER_ARCHIVE_SHA256,
             "kernel_sha256": core.GUEST_KERNEL_SHA256,
@@ -236,6 +257,7 @@ def run(source: Path, fc_archive: Path, kernel: Path, rootfs: Path,
             "os_native_systemd_unit_changed_and_restored": True,
             "vmm_process_sigkill_after_guest_sync": abrupt_vm_exit,
             "graceful_guest_shutdown": not abrupt_vm_exit,
+            "original_stopped_native_state_restored": stopped_baseline,
             "native_product_installation_accepted": False,
             "publisher_authenticated": False,
             "hardware_power_cut_tested": False,
@@ -251,11 +273,14 @@ def main() -> None:
     p.add_argument("--expected-source-sha", required=True)
     p.add_argument("--abrupt-vm-exit", action="store_true",
                    help="SIGKILL owned Firecracker child AFTER guest os.sync")
+    p.add_argument("--stopped-baseline", action="store_true",
+                   help="Run R1023: restore an initially STOPPED native unit")
     a = p.parse_args()
     source = Path(__file__).resolve().parents[1]
     result = run(source, a.firecracker_tgz.resolve(), a.kernel.resolve(),
                  a.ubuntu_squashfs.resolve(), a.expected_source_sha,
-                 abrupt_vm_exit=a.abrupt_vm_exit)
+                 abrupt_vm_exit=a.abrupt_vm_exit,
+                 stopped_baseline=a.stopped_baseline)
     print(json.dumps(result, sort_keys=True))
 
 
