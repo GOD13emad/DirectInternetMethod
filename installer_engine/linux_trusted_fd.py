@@ -180,6 +180,16 @@ class TrustedLinuxRootFD:
             os.close(self._fd)
             self._fd = -1
 
+    def duplicate_verified_directory_fd(self) -> int:
+        """Read-only handle identity export; a valid FD is NOT authority.
+
+        The caller must enforce any additional OS/publisher write boundary.
+        Duplication prevents its use from depending on a caller's close().
+        """
+        require(self._fd >= 0, "TRUSTED_FD_CLOSED")
+        _dir_ok(self._fd)
+        return os.dup(self._fd)
+
     def _read_verified(self, relative: str, expected_sha256: str,
                        expected_bytes: int, max_bytes: int,
                        capture_bytes: bool) -> tuple[dict, bytes | None]:

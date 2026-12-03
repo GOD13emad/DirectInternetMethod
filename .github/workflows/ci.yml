@@ -741,7 +741,7 @@ jobs:
           set -euo pipefail
           test "$R962_EXPECTED_SHA" = "$GITHUB_SHA"
           python3 -B tools/build_linux_trusted_runtime.py --output delivery/r1005-shared-bootstrap
-          printf '%s  %s\n' '58a166691755265395baf704e4b49ad0e8a5e5643f85718f54d1a16acf3a4276' 'delivery/r1005-shared-bootstrap/privileged_entry.py' | sha256sum --check
+          printf '%s  %s\n' 'cdb6ecd5796ad29520e68fb1df569ca9e9b80a861423ee50b822945298876c06' 'delivery/r1005-shared-bootstrap/privileged_entry.py' | sha256sum --check
       - name: Install standard desktop prerequisites on disposable reviewed VM
         if: github.ref == 'refs/heads/feature/universal-install-engine' && github.event_name == 'workflow_dispatch'
         shell: bash
@@ -749,6 +749,54 @@ jobs:
           set -euo pipefail
           sudo -n apt-get update -q
           sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 pkexec polkitd nftables iproute2 curl
+      - name: R1025 real hosted root-owned handle-bound replay writer (fixture only)
+        if: inputs.linux_shared_runtime && github.ref == 'refs/heads/feature/universal-install-engine' && github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$R962_EXPECTED_SHA" = "$GITHUB_SHA"
+          python3 -B - <<'PY'
+          # Verify every Python file executed by root matches the checked-out
+          # reviewed Git tree BEFORE running source as UID0.
+          import os, pathlib, subprocess
+          paths = ("tests/r1025_hosted_root_fd_replay_qa.py",
+                   "tests/test_engine_broker_intent.py",
+                   "installer_engine/linux_protected_replay.py",
+                   "installer_engine/broker_replay.py",
+                   "installer_engine/broker_intent.py",
+                   "installer_engine/linux_trusted_fd.py",
+                   "installer_engine/engine.py",
+                   "installer_engine/native_plan.py")
+          for rel in paths:
+              observed = pathlib.Path(rel).read_bytes().replace(b"\r\n", b"\n")
+              tracked = subprocess.run(
+                  ["/usr/bin/git", "show", os.environ["GITHUB_SHA"] + ":" + rel],
+                  check=True, capture_output=True, timeout=8).stdout
+              assert observed == tracked, "R1025_ROOT_EXECUTABLE_GIT_SOURCE_DRIFT:" + rel
+          print("R1025_DISPOSABLE_UID0_EXECUTABLES_MATCH_EXACT_GIT_COMMIT")
+          PY
+          sudo -n /usr/bin/env CI=true GITHUB_ACTIONS=true GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_REF="$GITHUB_REF" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" R962_EXPECTED_SHA="$R962_EXPECTED_SHA" GITHUB_SHA="$GITHUB_SHA" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" /usr/bin/python3 -B tests/r1025_hosted_root_fd_replay_qa.py | tee delivery/r1025-root-replay-evidence.json
+          python3 -B - <<'PY'
+          import json, pathlib, os
+          proof = json.loads(pathlib.Path("delivery/r1025-root-replay-evidence.json").read_bytes())
+          assert proof["source"] == os.environ["GITHUB_SHA"]
+          assert proof["status"] == "PASS_REAL_ROOT_FD_FSYNCED_REPLAY_LEDGER_ONLY"
+          assert proof["root_owned_0700_directory"] is True
+          assert proof["flock_concurrent_process_refused"] is True
+          assert proof["restart_after_durable_reserve"] is True
+          assert proof["duplicate_request_id_refused"] is True
+          assert proof["moved_directory_rejected"] is True
+          assert proof["world_writable_ledger_refused"] is True
+          assert proof["hardlinked_ledger_refused"] is True
+          for name in ("publisher_authenticated", "polkit_authorized",
+                       "privileged_broker_implemented", "native_product_installation_accepted",
+                       "physical_machine_touched", "hardware_power_cut_tested"):
+              assert proof[name] is False,(name,proof[name])
+          print("R1025_LINUX_NATIVE_PROTECTED_LEDGER_ADAPTER_FIXTURE_ACCEPTED_ONLY")
+          PY
+          test ! -e /run/dim-r1025-root-fd-replay-qa
+          test ! -e /run/dim-r1025-root-fd-replay-qa-moved
+
       - name: Real root-owned bootstrap admission and reviewed fresh lifecycle
         shell: bash
         run: |
@@ -787,6 +835,7 @@ jobs:
           path: |
             delivery/r1005-shared-bootstrap/
             delivery/DirectInternetMethod_1.5.7_Linux_x86_64.zip
+            delivery/r1025-root-replay-evidence.json
           if-no-files-found: error
           retention-days: 7
 

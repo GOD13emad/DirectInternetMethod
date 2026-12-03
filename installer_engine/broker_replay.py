@@ -109,6 +109,10 @@ class BrokerReplayFixtureLedger:
         doc = load_json(self.path)
         return validate_replay_document(doc, self.control.platform)
 
+    def _save(self, doc: dict) -> None:
+        """One existing state machine; storage is a replaceable native port."""
+        atomic_json(self.path, doc)
+
     @staticmethod
     def _report(status: str, request_id: str, phase: str) -> dict:
         return {"status": status, "request_id": request_id, "phase": phase,
@@ -146,7 +150,7 @@ class BrokerReplayFixtureLedger:
                 "version": intent["version"],
                 "phase": "reserved",
             }
-            atomic_json(self.path, doc)
+            self._save(doc)
             if fault_after_save:
                 raise EngineError("FIXTURE_INJECTED_AFTER_DURABLE_RESERVE")
             return self._report(STATUS, rid, "reserved")
@@ -193,7 +197,7 @@ class BrokerReplayFixtureLedger:
                     active["operation"] in ("install", "upgrade"),
                     "BROKER_REPLAY_CODE_STAGE_NOT_RESERVED")
             active["phase"] = "staging"
-            atomic_json(self.path, doc)
+            self._save(doc)
             return self._report(STATUS, request_id, "staging")
 
     def mark_applying_fixture(self, request_id: str, request_sha256: str,
@@ -206,7 +210,7 @@ class BrokerReplayFixtureLedger:
             require(active["phase"] in ("reserved", "staging"),
                     "BROKER_REPLAY_ALREADY_APPLYING_USE_RECOVER")
             active["phase"] = "applying"
-            atomic_json(self.path, doc)
+            self._save(doc)
             if fault_after_save:
                 raise EngineError("FIXTURE_INJECTED_AFTER_DURABLE_APPLYING")
             return self._report(STATUS, request_id, "applying")
@@ -229,7 +233,7 @@ class BrokerReplayFixtureLedger:
                     "BROKER_REPLAY_TERMINAL_OUTCOME_DRIFT")
             if active["phase"] != outcome:
                 active["phase"] = outcome
-                atomic_json(self.path, doc)
+                self._save(doc)
             return self._report(STATUS, request_id, outcome)
 
     def close_fixture(self, request_id: str, request_sha256: str,
@@ -254,7 +258,7 @@ class BrokerReplayFixtureLedger:
                     (active["phase"] in ("reserved", "staging") and outcome == "aborted_synthetic"),
                     "BROKER_REPLAY_SYNTHETIC_COMPLETION_NOT_APPLYING")
             doc["active"] = None
-            atomic_json(self.path, doc)
+            self._save(doc)
             return self._report(
                 "FIXTURE_REQUEST_TOMBSTONED_NO_NATIVE_ACCEPTANCE",
                 request_id, outcome)

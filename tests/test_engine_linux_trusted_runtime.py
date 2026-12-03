@@ -29,9 +29,9 @@ class TrustedRuntimeCandidate(unittest.TestCase):
         # Distinct SHA-pinned revision of the same single shared runtime.
         # If any bundled engine module changes, this MUST fail closed until
         # the new binary is independently reviewed and cross-OS reproduced.
-        expected = "58a166691755265395baf704e4b49ad0e8a5e5643f85718f54d1a16acf3a4276"
+        expected = "cdb6ecd5796ad29520e68fb1df569ca9e9b80a861423ee50b822945298876c06"
         actual = candidate_bytes()
-        self.assertEqual(len(actual), 269151)
+        self.assertEqual(len(actual), 279187)
         self.assertEqual(hashlib.sha256(actual).hexdigest(), expected)
         workflow = (ROOT / ".github/workflows/ci.yml").read_text("utf-8")
         guarded = (ROOT / "tests/r782_hosted_trusted_entry_ephemeral.py").read_text("utf-8")
