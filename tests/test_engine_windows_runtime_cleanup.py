@@ -33,6 +33,11 @@ internal static class Probe
     static int Main(string[] args)
     {
         var v = new Version(1,5,8,0);
+        // R1033: exercise the SAME production native-upgrade fence in
+        // compiled Windows code; no synthetic release or native install.
+        NativeInstalledEngine.RefuseUnprovisionedForwardNativeApply(new Version(1,5,7,0));
+        Denied(() => NativeInstalledEngine.RefuseUnprovisionedForwardNativeApply(v));
+        Denied(() => NativeInstalledEngine.RefuseUnprovisionedForwardNativeApply(new Version(1,5,9,0)));
         Need(NativeInstalledEngine.RequiredPin(new Version(1,5,7,0), typeof(string).Assembly) == null);
         Denied(() => NativeInstalledEngine.RequiredPin(v, typeof(string).Assembly));
         Need(NativeInstalledEngine.RequiredPin(v, typeof(Probe).Assembly) == new string('A',64));
@@ -226,6 +231,24 @@ class RuntimeCleanup(unittest.TestCase):
                         body.index('sc.exe control'))
         self.assertLess(body.index('sc.exe control'),
                         body.index('action-end:update:already-current'))
+    def test_forward_windows_upgrade_requires_trusted_native_broker_before_stage(self):
+        src = (SERVICE / "Program.cs").read_text("utf-8-sig")
+        update = src.split("static async Task RunUpdateAsync()", 1)[1].split(
+            "// Registration consistency is a prerequisite", 1)[0]
+        good = update.index("if (package is null)")
+        stage = update.index("PrepareProtectedTransactionDirectory(")
+        self.assertIn("NativeInstalledEngine.RefuseUnprovisionedForwardNativeApply(CurrentVersion)", update[good:stage])
+        policy = (SERVICE / "NativeInstalledEngine.cs").read_text("utf-8-sig")
+        fence = update.index("RefuseUnprovisionedForwardNativeApply(CurrentVersion)")
+        self.assertIn("if (installed >= new Version(1, 5, 8, 0))", policy)
+        self.assertIn("R1033_FORWARD_APPLY_BROKER_AND_PREIMAGE_NOT_PROVISIONED", policy)
+        self.assertIn("UnauthorizedAccessException", policy)
+        self.assertLess(good, fence)
+        for marker in ("PrepareProtectedTransactionDirectory(",
+                       "DownloadWithSystemCurlAsync(", "WriteJsonAtomic(PendingUpdatePath,",
+                       "Process.Start(psi)"):
+            self.assertLess(fence, update.index(marker))
+        self.assertLess(fence, stage)
     def test_existing_service_live_update_preflights_common_runtime_before_network(self):
         src = (SERVICE / "Program.cs").read_text("utf-8-sig")
         update = src.split("static async Task RunUpdateAsync()", 1)[1].split(

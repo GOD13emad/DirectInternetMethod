@@ -358,6 +358,15 @@ internal static class Program
                 return;
             }
 
+            // Native-preflight only authenticates installed source bytes and
+            // plan shape. It does NOT prove independent publisher provenance,
+            // a complete recoverable old Inno baseline, or an OS-authorized
+            // common-engine apply/abort/recover principal. Until those R995
+            // prerequisites are actually provisioned, never hand a newer
+            // package to Inno from a forward (>= 1.5.8) installed Service.
+            // Preserve <= 1.5.7 legacy behavior without retroactively
+            // claiming that it satisfies the stronger forward contract.
+            NativeInstalledEngine.RefuseUnprovisionedForwardNativeApply(CurrentVersion);
             var approvedRoot = NativeProtectedUpdateAcl.PrepareProtectedTransactionDirectory(
                 AppContext.BaseDirectory);
             if (!string.Equals(approvedRoot, UpdatesDir,

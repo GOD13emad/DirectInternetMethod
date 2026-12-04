@@ -24,6 +24,17 @@ internal static class NativeInstalledEngine
         return pins[0].Value!;
     }
 
+    // Forward native apply has no independent publisher+preimage+OS broker
+    // authority yet. This is an explicit release fence, NOT a fixture flag.
+    // Legacy services <= 1.5.7 keep the historical updater behavior without
+    // acquiring any of the forward R995 production certifications.
+    internal static void RefuseUnprovisionedForwardNativeApply(Version installed)
+    {
+        if (installed >= new Version(1, 5, 8, 0))
+            throw new UnauthorizedAccessException(
+                "R1033_FORWARD_APPLY_BROKER_AND_PREIMAGE_NOT_PROVISIONED: " +
+                "Read-only common preflight cannot authorize a native upgrade.");
+    }
     private static void Keys(JsonElement value, params string[] expected)
     {
         var names = value.EnumerateObject().Select(x => x.Name).ToArray();
