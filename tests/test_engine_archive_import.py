@@ -7,15 +7,18 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import io
 import json
 from pathlib import Path
 import stat
 import tempfile
 import unittest
+from unittest import mock
 import warnings
 import zipfile
 
-from installer_engine.archive_import import import_pinned_archive
+from installer_engine.archive_import import (MAX_MANIFEST_BYTES,
+                                             import_pinned_archive)
 from installer_engine.engine import Engine, EngineError, read_package
 
 
@@ -215,6 +218,119 @@ class ArchiveImportTests(unittest.TestCase):
             import_pinned_archive(source,digest(source.read_bytes()),
                                   self.home/"normalized","windows-managed")
 
+    def test_oversized_compressed_metadata_preflight_refuses_read(self):
+        # A tiny ZIP must be denied before a 2 MiB+ member is inflated.
+        cases = (
+            ("windows-managed", self.windows_members,
+             "installer-metadata/manifest.json"),
+            ("windows-managed", self.windows_members,
+             "installer-metadata/RELEASE.json"),
+            ("linux-distribution", self.linux_members,
+             "DIM_1.5.7_Linux_x86_64/PACKAGE_MANIFEST.json"),
+        )
+        for i, (kind, factory, member) in enumerate(cases):
+            with self.subTest(member=member):
+                members = factory()
+                members[member] = b"A" * (MAX_MANIFEST_BYTES + 1024)
+                src = self.home / f"oversized-{i}.zip"
+                with zipfile.ZipFile(src, "w") as z:
+                    for key, raw in members.items():
+                        z.writestr(key, raw,
+                                   compress_type=zipfile.ZIP_DEFLATED)
+                self.assertLess(src.stat().st_size, 20000)
+                target = self.home / f"oversized-{i}.bundle"
+                real_open = zipfile.ZipFile.open
+
+                def guard_oversize(z, info, *args, **kwargs):
+                    if info.filename == member:
+                        raise AssertionError("OVERSIZE_DECOMPRESSION_BEGAN")
+                    return real_open(z, info, *args, **kwargs)
+
+                with mock.patch.object(
+                        zipfile.ZipFile, "open", new=guard_oversize):
+                    with self.assertRaisesRegex(
+                            EngineError, "ARCHIVE_MANIFEST_TOO_LARGE"):
+                        import_pinned_archive(src, digest(src.read_bytes()),
+                                              target, kind)
+                self.assertFalse(target.exists())
+                self.assertFalse(list(self.home.glob(".dim-import-only-*")))
+
+    def test_metadata_uses_bounded_stream_instead_of_zipfile_read(self):
+        for kind, factory in (
+            ("windows-managed", self.windows_members),
+            ("linux-distribution", self.linux_members),
+        ):
+            with self.subTest(kind=kind):
+                members = factory()
+                src = self._zip(f"bounded-{kind}.zip", members)
+                dst = self.home / f"bounded-{kind}.bundle"
+                with mock.patch.object(
+                        zipfile.ZipFile, "read",
+                        side_effect=AssertionError("ZIPFILE_READ_UNBOUNDED")):
+                    result = import_pinned_archive(
+                        src, digest(src.read_bytes()), dst, kind)
+                self.assertEqual(result["status"],
+                                 "PASS_IMPORTED_VERIFIED_CODE_BUNDLE_ONLY")
+                self.assertTrue(dst.is_dir())
+
+    def test_forged_declared_metadata_size_cannot_unbound_stream_read(self):
+        # Simulate hostile central-directory length inconsistent with stream.
+        for kind, factory, name in (
+            ("windows-managed", self.windows_members,
+             "installer-metadata/manifest.json"),
+            ("linux-distribution", self.linux_members,
+             "DIM_1.5.7_Linux_x86_64/PACKAGE_MANIFEST.json"),
+        ):
+            with self.subTest(kind=kind):
+                src = self._zip(f"forged-{kind}.zip", factory())
+                dst = self.home / f"forged-{kind}.bundle"
+                original_open = zipfile.ZipFile.open
+                reads = []
+
+                class BoundedBytes(io.BytesIO):
+                    def read(self, size=-1):
+                        reads.append(size)
+                        if size < 0 or size > MAX_MANIFEST_BYTES + 1:
+                            raise AssertionError("UNBOUNDED_METADATA_READ")
+                        return super().read(size)
+
+                def hostile_open(z, info, *args, **kwargs):
+                    if info.filename == name:
+                        return BoundedBytes(b"A" * (MAX_MANIFEST_BYTES + 2))
+                    return original_open(z, info, *args, **kwargs)
+
+                with mock.patch.object(zipfile.ZipFile, "open",
+                                       new=hostile_open):
+                    with self.assertRaisesRegex(
+                            EngineError, "ARCHIVE_MANIFEST_TOO_LARGE"):
+                        import_pinned_archive(src, digest(src.read_bytes()),
+                                              dst, kind)
+                self.assertEqual(reads, [MAX_MANIFEST_BYTES + 1])
+                self.assertFalse(dst.exists())
+                self.assertFalse(list(self.home.glob(".dim-import-only-*")))
+    def test_actual_forged_zip_directory_length_fails_closed(self):
+        member = "installer-metadata/manifest.json"
+        src = self._zip("forged-central-size.zip", self.windows_members())
+        blob = bytearray(src.read_bytes())
+        offset = 0
+        while (at := blob.find(b"PK\x01\x02", offset)) >= 0:
+            length = int.from_bytes(blob[at + 28:at + 30], "little")
+            extra = int.from_bytes(blob[at + 30:at + 32], "little")
+            comment = int.from_bytes(blob[at + 32:at + 34], "little")
+            name = bytes(blob[at + 46:at + 46 + length]).decode("utf-8")
+            if name == member:
+                blob[at + 24:at + 28] = (1).to_bytes(4, "little")
+                break
+            offset = at + 46 + length + extra + comment
+        else:
+            self.fail("central-directory test fixture member missing")
+        src.write_bytes(blob)
+        target = self.home / "forged-central-size.bundle"
+        with self.assertRaises((zipfile.BadZipFile, EngineError)):
+            import_pinned_archive(src, digest(src.read_bytes()),
+                                  target, "windows-managed")
+        self.assertFalse(target.exists())
+        self.assertFalse(list(self.home.glob(".dim-import-only-*")))
     def test_reject_destination_that_already_exists(self):
         source=self._zip("dest-exists.zip",self.windows_members())
         target=self.home/"already"

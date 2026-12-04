@@ -48,6 +48,26 @@ def _strict_json(raw: bytes) -> dict:
     return result
 
 
+def _read_bounded_zip_metadata(z: zipfile.ZipFile,
+                               info: zipfile.ZipInfo) -> dict:
+    """Bound ZIP metadata before and during decompression, never z.read().
+
+    The central directory length is untrusted. Check it before opening; the
+    ZipExtFile read cap independently protects against forged declarations.
+    No destination is published before every metadata member is validated.
+    """
+    require(isinstance(info, zipfile.ZipInfo) and
+            0 <= info.file_size <= MAX_MANIFEST_BYTES,
+            "ARCHIVE_MANIFEST_TOO_LARGE")
+    with z.open(info, "r") as stream:
+        raw = stream.read(MAX_MANIFEST_BYTES + 1)
+        require(len(raw) <= MAX_MANIFEST_BYTES,
+                "ARCHIVE_MANIFEST_TOO_LARGE")
+        require(not stream.read(1), "ARCHIVE_MANIFEST_LENGTH_MISMATCH")
+    require(len(raw) == info.file_size,
+            "ARCHIVE_MANIFEST_LENGTH_MISMATCH")
+    return _strict_json(raw)
+
 def _archive_index(z: zipfile.ZipFile) -> dict[str, zipfile.ZipInfo]:
     entries = {}
     for info in z.infolist():
@@ -69,9 +89,11 @@ def _archive_index(z: zipfile.ZipFile) -> dict[str, zipfile.ZipInfo]:
 def _source_layout(z: zipfile.ZipFile, index: dict, kind: str) -> tuple[dict, list[tuple[str, str, dict]], set[str]]:
     if kind == "windows-managed":
         require(WINDOWS_METADATA_BASE.issubset(index), "WINDOWS_INSTALLER_METADATA_MISSING")
-        original = _strict_json(z.read(index["installer-metadata/manifest.json"]))
+        original = _read_bounded_zip_metadata(
+            z, index["installer-metadata/manifest.json"])
         native = windows_scoped_plan(original)
-        release = _strict_json(z.read(index["installer-metadata/RELEASE.json"]))
+        release = _read_bounded_zip_metadata(
+            z, index["installer-metadata/RELEASE.json"])
         require(release.get("version") == native.version and
                 release.get("product") == PRODUCT,
                 "WINDOWS_RELEASE_MANIFEST_IDENTITY_MISMATCH")
@@ -108,7 +130,8 @@ def _source_layout(z: zipfile.ZipFile, index: dict, kind: str) -> tuple[dict, li
         prefix = marker[:-len("PACKAGE_MANIFEST.json")]
         require(prefix and "/" in prefix and
                 prefix.count("/") == 1, "LINUX_PREFIX_NOT_SINGLE_ROOT")
-        original = _strict_json(z.read(index[marker]))
+
+        original = _read_bounded_zip_metadata(z, index[marker])
         native = linux_distribution_plan(original)
         manifest = dict(native.scopes)["distribution"]
         files = [(prefix + row["path"], row["path"], row)
