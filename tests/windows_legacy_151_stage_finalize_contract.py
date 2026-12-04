@@ -26,7 +26,7 @@ def check_order(parts):
 
 required=[
     'var targetText = doc.RootElement.GetProperty("targetVersion").GetString()',
-    'doc.RootElement.GetProperty("schema").GetInt32() != 1',
+    'doc.RootElement.GetProperty("schema").GetInt32() != 2',
     '!Version.TryParse(targetText, out var target)',
     'var installed = CurrentVersion;',
     'if (installed >= target)',
@@ -45,17 +45,28 @@ required=[
     'expectedSha.Length != 64 || !expectedSha.All(Uri.IsHexDigit)',
     'File.GetAttributes(stage) & FileAttributes.ReparsePoint',
     'File.GetAttributes(UpdatesDir) & FileAttributes.ReparsePoint',
-    'observed = Convert.ToHexString(SHA256.HashData(input))',
-    '!observed.Equals(expectedSha, StringComparison.OrdinalIgnoreCase)',
-    'File.Delete(stage);',
+    '!NativeProtectedUpdateAcl.IsProtectedExistingFile(stage)',
+    'NativeInnoCompletionReceipt.RetireVerifiedStage(stage, expectedSha, target, tag);',
     'File.Delete(PendingUpdatePath);',
     'WriteActionStatus("update", "done", 0,',
 ]
 check_order(required)
-guard(body.count("File.Delete(stage);")==1,"STAGING_DELETE_COUNT")
+# Native Inno ssDone and protected commit ordering supersede the old schema1
+# source guard; never weaken the original owned-path/hash checks below.
+check_order([
+    'if (!PendingNativeRegistrationMatches(doc.RootElement, installed, target))',
+    'if (!NativeInnoCompletionReceipt.Hex64(transactionId))',
+    'if (!File.Exists(receiptPath) && !cleanupCommitted)',
+    'NativeInnoCompletionReceipt.Matches(',
+    'var stage = doc.RootElement.GetProperty("installer").GetString()',
+    'NativeInnoCompletionReceipt.RetireVerifiedStage(stage, expectedSha, target, tag);',
+    'NativeUpdateCleanupJournal.MarkReceiptConsumed(doc.RootElement)',
+    'File.Delete(PendingUpdatePath);',
+])
+guard(body.count("NativeInnoCompletionReceipt.RetireVerifiedStage(stage, expectedSha, target, tag);")==1,"STAGING_DELETE_COUNT")
 guard(body.count("File.Delete(PendingUpdatePath);")==1,"PENDING_DELETE_COUNT")
 guard(body.count("throw new CryptographicException(")>=3,"NO_FOREIGN_OR_SHA_REJECTION")
-guard("File.Delete(PendingUpdatePath)" not in body[:body.index("observed = Convert.ToHexString")],"EARLY_CLEAR")
+guard("File.Delete(PendingUpdatePath)" not in body[:body.index("NativeInnoCompletionReceipt.RetireVerifiedStage")],"EARLY_CLEAR")
 guard('GetProperty("targetVersion")' in body and 'GetProperty("tag")' in body,
       "HISTORICAL_TAG_VERSION_NOT_REQUIRED")
 

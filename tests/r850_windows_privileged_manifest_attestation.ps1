@@ -5,14 +5,17 @@ param(
  [Parameter(Mandatory=$true)][string]$ExpectedVersion,
  [Parameter(Mandatory=$true)][string]$ExpectedManifestSha256,
  [int]$ExpectedManagedFiles=681,
- [int]$ExpectedPrivilegedFiles=674
+ [int]$ExpectedPrivilegedFiles=674,
+ [switch]$ForwardCandidate
 )
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 function Guard([bool]$ok,[string]$errorCode) {
  if(!$ok){throw ('R850_INSTALLED_MANIFEST_FAIL_CLOSED_'+$errorCode)}
 }
-Guard ($ExpectedVersion -cin @('1.5.6','1.5.7')) 'VERSION_ARGUMENT'
+$legacyVersion=$ExpectedVersion -cin @('1.5.6','1.5.7')
+$validForward=$ForwardCandidate -and $ExpectedVersion -cmatch '^(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})$' -and ([version]$ExpectedVersion) -gt [version]'1.5.7' -and $ExpectedPrivilegedFiles -gt 674 -and $ExpectedManagedFiles -eq ($ExpectedPrivilegedFiles+7)
+Guard (($legacyVersion -and !$ForwardCandidate) -or $validForward) 'VERSION_ARGUMENT'
 Guard ($ExpectedManifestSha256 -match '^[A-Fa-f0-9]{64}$') 'EXPECTED_SHA_FORMAT'
 Guard ($ExpectedManagedFiles -gt 0 -and $ExpectedPrivilegedFiles -gt 0 -and $ExpectedPrivilegedFiles -le $ExpectedManagedFiles) 'COUNTS'
 $rootUser=[IO.Path]::GetFullPath($UserRoot).TrimEnd('\')
