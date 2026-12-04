@@ -149,5 +149,79 @@ end;
                 "R1039-PRODUCTION-CODE-COMPILE-ONLY.exe").is_file())
 
 
+    def test_native_inno_runtime_numeric_decisions_abort_before_any_install(self):
+        if os.name != "nt":
+            self.skipTest("Native Inno runtime is Windows only")
+        compiler = next((p for p in (
+            Path(os.environ.get("LOCALAPPDATA", ""))
+            / "Programs/Inno Setup 6/ISCC.exe",
+            Path("C:/Program Files (x86)/Inno Setup 6/ISCC.exe"),
+            Path("C:/Program Files/Inno Setup 6/ISCC.exe"),
+        ) if p.is_file()), None)
+        if compiler is None:
+            self.skipTest("No genuine Inno compiler available")
+        with tempfile.TemporaryDirectory(prefix="dim-r1039-inno-runtime-") as owned:
+            temporary = Path(owned)
+            shutil.copyfile(INCLUDE, temporary / "VersionGuard.inc")
+            marker = temporary / "synthetic-only-receipt.txt"
+            receipt = str(marker).replace("'", "''")
+            # This fixture has NO [Files], no uninstaller or admin rights,
+            # and ALWAYS returns False in InitializeSetup before installation.
+            script = '''[Setup]
+AppId={{6287A020-AF66-430A-993A-0C61F5597C99}
+AppName=R1039 No-Install Numeric Guard
+AppVersion=1.5.8
+PrivilegesRequired=lowest
+CreateAppDir=no
+Uninstallable=no
+OutputDir=.
+OutputBaseFilename=R1039-NO-INSTALL-GUARD-RUNTIME
+DisableProgramGroupPage=yes
+[Code]
+#include "VersionGuard.inc"
+function InitializeSetup(): Boolean;
+var
+  Accepted: Boolean;
+begin
+  Accepted :=
+    DIMVersionStrictlyNewer('1.5.7', '1.5.8') and
+    DIMVersionStrictlyNewer('1.5.9', '1.5.10') and
+    DIMVersionStrictlyNewer('1.5.7', '1.5.7.1') and
+    (not DIMVersionStrictlyNewer('1.5.7', '1.5.7')) and
+    (not DIMVersionStrictlyNewer('1.5.7', '1.5.7.0')) and
+    (not DIMVersionStrictlyNewer('1.5.8', '1.5.7')) and
+    (not DIMVersionStrictlyNewer('1.5..7', '1.5.8')) and
+    (not DIMVersionStrictlyNewer('1.5.7.0.8', '1.5.8')) and
+    (not DIMVersionStrictlyNewer('1.5.7-alpha', '1.5.8')) and
+    (not DIMVersionStrictlyNewer('', '1.5.8')) and
+    (not DIMVersionStrictlyNewer('1.5.65536', '1.5.8'));
+  if Accepted then
+    SaveStringToFile('RECEIPT_PATH',
+      'PASS_R1039_NATIVE_INNO_RUNTIME_NUMERIC_GUARD', False);
+  Result := False;
+end;
+'''.replace('RECEIPT_PATH', receipt)
+            source = temporary / "NativeInnoGuardOnly.iss"
+            source.write_text(script, encoding="utf-8")
+            compile_result = subprocess.run(
+                [str(compiler), "/Qp", str(source)], cwd=temporary,
+                text=True, capture_output=True, timeout=60, check=False,
+            )
+            self.assertEqual(compile_result.returncode, 0,
+                             (compile_result.stdout + compile_result.stderr)[-3000:])
+            executable = temporary / "R1039-NO-INSTALL-GUARD-RUNTIME.exe"
+            self.assertTrue(executable.is_file())
+            run = subprocess.run(
+                [str(executable), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"],
+                cwd=temporary, text=True, capture_output=True,
+                timeout=20, check=False,
+            )
+            self.assertEqual(run.returncode, 1, "Synthetic setup must abort")
+            self.assertTrue(marker.is_file(), "Native comparator receipt missing")
+            self.assertEqual(marker.read_text(encoding="utf-8"),
+                             "PASS_R1039_NATIVE_INNO_RUNTIME_NUMERIC_GUARD")
+
+
+
 if __name__ == "__main__":
     unittest.main()
