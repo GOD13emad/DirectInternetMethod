@@ -191,6 +191,22 @@ internal static class Probe
 
 
 class RuntimeCleanup(unittest.TestCase):
+    def test_hosted_real_scm_update_rejects_runtime_drift_before_network(self):
+        src = (ROOT / "tests/r846_windows_native_rollback.ps1").read_text(
+            encoding="utf-8-sig")
+        start = src.index("R1031_REAL_SCM_PREUPDATE_DRIFT_BEGIN")
+        end = src.index("R1031_REAL_SCM_PREUPDATE_DRIFT_END")
+        body = src[start:end]
+        for marker in ('sc.exe control', '131', 'R1031_REAL_SCM_REFUSED_TAMPER',
+                       'action-exception:update:InvalidDataException:',
+                       'R1031_NO_UPDATE_NETWORK_HANDOFF',
+                       'R1031_EXACT_RUNTIME_RESTORED',
+                       'R1031_OWNER_DATA_UNCHANGED'):
+            self.assertIn(marker, body)
+        self.assertLess(body.index('sc.exe control'),
+                        body.index('R1031_REAL_SCM_REFUSED_TAMPER'))
+        self.assertIn('finally {', body)
+        self.assertIn('preUpdateAdmission', body)
     def test_existing_service_live_update_preflights_common_runtime_before_network(self):
         src = (SERVICE / "Program.cs").read_text("utf-8-sig")
         update = src.split("static async Task RunUpdateAsync()", 1)[1].split(

@@ -415,6 +415,72 @@ try {
   # The actual SCM must preserve literal quotes around the complete exe path.
   Require ($native.native.scm_config.binary_command -ceq ('"'+$Svc+'"')) 'R956_SCM_EXACT_QUOTED_BINARY_PATH'
   $report.sharedEngineNativeObservation=$native
+  # R1031_REAL_SCM_PREUPDATE_DRIFT_BEGIN
+  # The private forward candidate is now actually installed and running on
+  # this disposable Windows-2025 VM. Send the actual custom SCM update 131;
+  # a deliberately tampered installed runtime must fail before ANY network
+  # or native installer handoff. This tests the real R1030 product branch.
+  if($forward){
+   $preflightManifest=Join-Path $Priv 'engine/manifest.json'
+   Require ((FileSha $preflightManifest) -ceq $build.runtimeManifestSha) 'R1031_ORIGINAL_ENGINE_MANIFEST_PIN'
+   $updateDir=Join-Path $Priv 'UpdateTransactions'
+   Require (!(Test-Path -LiteralPath $updateDir) -or
+            @(Get-ChildItem -LiteralPath $updateDir -Force).Count -eq 0) 'R1031_EMPTY_NATIVE_STAGE'
+   $networkGuard=Join-Path $env:ProgramData 'DirectDnsDpiHarness/state.json'
+   Require (!(Test-Path -LiteralPath $networkGuard)) 'R1031_NETWORK_GUARD_NOT_ACTIVE'
+   $serviceLog=Join-Path $env:ProgramData 'DirectInternetMethod/service.log'
+   Require ((Get-Service -Name 'DirectInternetMethodSvc').Status -eq 'Running' -and
+            (Test-Path -LiteralPath $serviceLog)) 'R1031_REAL_SERVICE_AND_LOG'
+   $logSize=[IO.File]::ReadAllText($serviceLog).Length
+   $originalRuntime=[IO.File]::ReadAllBytes($preflightManifest)
+   $errorText='action-exception:update:InvalidDataException:Runtime manifest pin mismatch.'
+   $observedDelta=''
+   try {
+    [IO.File]::WriteAllBytes($preflightManifest,[byte[]]($originalRuntime+10))
+    Require ((FileSha $preflightManifest) -cne $build.runtimeManifestSha) 'R1031_TAMPER_APPLIED'
+    $controlResult=& sc.exe control DirectInternetMethodSvc 131
+    Require ($LASTEXITCODE -eq 0) 'R1031_REAL_SCM_CTRL_UPDATE_SENT'
+    $deadline=[DateTime]::UtcNow.AddSeconds(50)
+    do {
+     $rawLog=[IO.File]::ReadAllText($serviceLog)
+     Require ($rawLog.Length -ge $logSize) 'R1031_NO_SERVICE_LOG_TRUNCATION'
+     $observedDelta=$rawLog.Substring($logSize)
+     if($observedDelta.Contains($errorText)){break}
+     Start-Sleep -Seconds 1
+    } while([DateTime]::UtcNow -lt $deadline)
+    Require ($observedDelta.Contains($errorText)) 'R1031_REAL_SCM_REFUSED_TAMPER'
+    Require (!$observedDelta.Contains('action-begin:update') -and
+             !$observedDelta.Contains('update-handoff:')) 'R1031_NO_UPDATE_NETWORK_HANDOFF'
+    $statusPath=Join-Path $env:ProgramData 'DirectInternetMethod/action-status.json'
+    $deadline=[DateTime]::UtcNow.AddSeconds(20)
+    $state=$null
+    do {
+     if(Test-Path -LiteralPath $statusPath){
+      $state=Get-Content -LiteralPath $statusPath -Raw|ConvertFrom-Json
+      if($state.action -ceq 'update' -and $state.phase -ceq 'error'){break}
+     }
+     Start-Sleep -Seconds 1
+    } while([DateTime]::UtcNow -lt $deadline)
+    Require ($null -ne $state -and $state.action -ceq 'update' -and
+             $state.phase -ceq 'error' -and $state.message.Contains('InvalidDataException')) 'R1031_NATIVE_UPDATE_ACTION_ERROR'
+    Require (!(Test-Path -LiteralPath $updateDir) -or
+             @(Get-ChildItem -LiteralPath $updateDir -Force).Count -eq 0) 'R1031_NO_STAGE_OR_PENDING'
+    Require ((FileSha $Config) -ceq $configSha -and
+             (FileSha $Provider) -ceq $providerSha -and
+             (FileSha $Evidence) -ceq $evidenceSha) 'R1031_OWNER_DATA_UNCHANGED'
+   } finally {
+    # Never leave this protected installed source drifted, even if a gate fails.
+    [IO.File]::WriteAllBytes($preflightManifest,$originalRuntime)
+   }
+   Require ((FileSha $preflightManifest) -ceq $build.runtimeManifestSha) 'R1031_EXACT_RUNTIME_RESTORED'
+   [void](Registered $targetVersion)
+   Require ((Get-Service -Name 'DirectInternetMethodSvc').Status -eq 'Running') 'R1031_SERVICE_STILL_RUNNING'
+   $report.preUpdateAdmission=[ordered]@{
+     realScmCustomControl=131;checkedInstalledService=$true;runtimeCorruptionRejected=$true;
+     networkOrInnoHandoffBeforeRejection=$false;managedOwnerDataPreserved=$true;
+     originalRuntimeRestored=$true;productionBrokerAccepted=$false}
+  }
+  # R1031_REAL_SCM_PREUPDATE_DRIFT_END
  }
  Require ((Get-Content (Join-Path $App 'RELEASE.json') -Raw|ConvertFrom-Json).version -ceq $targetVersion) 'RC1_INSTALLED_VERSION'
  Require ((FileSha $Config) -ceq $configSha -and (FileSha $Provider) -ceq $providerSha -and (FileSha $Evidence) -ceq $evidenceSha) 'IN_PLACE_USER_DATA_PRESERVED'
