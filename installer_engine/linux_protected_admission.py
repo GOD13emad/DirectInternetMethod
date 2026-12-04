@@ -82,6 +82,52 @@ class LinuxPinnedPeerReplayGate:
         self._action = installed_action_id
         self._uid = installed_client_uid
 
+    def reserve_connected_peer(self, peer: socket.socket) -> dict:
+        """Read one bounded request from the verified peer, never caller bytes.
+
+        The client must end its one-shot request with LF and shutdown(SHUT_WR).
+        The peer remains connected to receive the response. A peer holding
+        the write side open, extra bytes or a timeout is not a valid request.
+        This binds bytes to the socket, not to an arbitrary detached argument.
+        SO_PEERCRED is connect-time identity; this does not authenticate a
+        publisher, prevent explicit FD delegation, or grant native authority.
+        """
+        identity = observe_linux_peer_credentials(peer)
+        require(identity["kernel_peer_uid"] == self._uid,
+                "R1027_KERNEL_PEER_UID_NOT_INSTALLED_PROFILE")
+        previous_timeout = peer.gettimeout()
+        data = bytearray()
+        try:
+            peer.settimeout(3.0)
+            while len(data) < MAX_REQUEST_BYTES:
+                try:
+                    fragment = peer.recv(min(4096, MAX_REQUEST_BYTES - len(data)))
+                except (TimeoutError, OSError) as exc:
+                    raise EngineError("R1027_PEER_REQUEST_READ_FAILED") from exc
+                require(fragment, "R1027_PEER_REQUEST_EOF")
+                data.extend(fragment)
+                require(data.count(b"\n") <= 1 and
+                        (b"\n" not in data or data.endswith(b"\n")),
+                        "R1027_PEER_REQUEST_TRAILING_BYTES")
+                if data.endswith(b"\n"):
+                    break
+            require(data.endswith(b"\n"),
+                    "R1027_PEER_REQUEST_MISSING_TERMINATOR")
+            try:
+                extra = peer.recv(1)
+            except (TimeoutError, OSError) as exc:
+                raise EngineError("R1027_PEER_REQUEST_READ_FAILED") from exc
+            require(not extra, "R1027_PEER_REQUEST_TRAILING_BYTES")
+        finally:
+            peer.settimeout(previous_timeout)
+        after = observe_linux_peer_credentials(peer)
+        require((identity["kernel_peer_pid"], identity["kernel_peer_uid"],
+                 identity["kernel_peer_gid"]) ==
+                (after["kernel_peer_pid"], after["kernel_peer_uid"],
+                 after["kernel_peer_gid"]),
+                "R1027_PEER_IDENTITY_DRIFT")
+        return self.reserve_live_peer(peer, bytes(data))
+
     def reserve_live_peer(self, peer: socket.socket, request: bytes) -> dict:
         """Reserve only after OS peer + true polkit approval, never execute.
 

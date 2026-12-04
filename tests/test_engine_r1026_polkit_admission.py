@@ -6,6 +6,7 @@ cross-platform unit tests. UID0 positive belongs to the reviewed GH runner.
 from __future__ import annotations
 
 import ast
+from contextlib import ExitStack
 import os
 from pathlib import Path
 import select
@@ -43,7 +44,7 @@ class LinuxPinnedAdmissionUnitTests(unittest.TestCase):
             "phase": "reserved", "request_id": self.request["request_id"]}
         self.peer = mock.Mock()
         self.peer_identity = {
-            "kernel_peer_pid": 22333, "kernel_peer_uid": 1001}
+            "kernel_peer_pid": 22333, "kernel_peer_uid": 1001, "kernel_peer_gid": 1001}
         self.authorization = {
             "polkit_authorized": True, "kernel_peer_pid": 22333,
             "kernel_peer_uid": 1001, "pid_start_time_ticks": 998}
@@ -63,6 +64,60 @@ class LinuxPinnedAdmissionUnitTests(unittest.TestCase):
         for item in self.patches:
             item.start()
             self.addCleanup(item.stop)
+
+    def test_socket_received_request_bound_to_same_peer(self):
+        import socket
+        with ExitStack() as stack:
+            peer, client = socket.socketpair()
+            stack.enter_context(peer)
+            stack.enter_context(client)
+            peer.settimeout(0.7)
+            client.sendall(self.rb)
+            client.shutdown(socket.SHUT_WR)
+            with mock.patch.object(
+                    self.gate, "reserve_live_peer",
+                    return_value={"status": "fixture-only"}) as reserve:
+                result = self.gate.reserve_connected_peer(peer)
+                self.assertEqual(result["status"], "fixture-only")
+                reserve.assert_called_once_with(peer, self.rb)
+            self.assertEqual(peer.gettimeout(), 0.7)
+
+    def test_socket_received_request_rejects_noncanonical_framing(self):
+        import socket
+        cases = (
+            (b"{}", "R1027_PEER_REQUEST_EOF"),
+            (self.rb + b"{}" + bytes([10]), "R1027_PEER_REQUEST_TRAILING_BYTES"),
+            (b"x" * 65536 + bytes([10]), "R1027_PEER_REQUEST_MISSING_TERMINATOR"),
+        )
+        for payload, code in cases:
+            with self.subTest(code=code):
+                with ExitStack() as stack:
+                    peer, client = socket.socketpair()
+                    stack.enter_context(peer)
+                    stack.enter_context(client)
+                    client.sendall(payload)
+                    client.shutdown(socket.SHUT_WR)
+                    with mock.patch.object(
+                            self.gate, "reserve_live_peer") as reserve:
+                        with self.assertRaisesRegex(EngineError, code):
+                            self.gate.reserve_connected_peer(peer)
+                        reserve.assert_not_called()
+
+    def test_socket_received_request_rejects_wrong_kernel_uid_before_read(self):
+        import socket
+        with ExitStack() as stack:
+            peer, client = socket.socketpair()
+            stack.enter_context(peer)
+            stack.enter_context(client)
+            with mock.patch.object(
+                    self.mod, "observe_linux_peer_credentials",
+                    return_value=dict(self.peer_identity, kernel_peer_uid=0)):
+                with mock.patch.object(
+                        self.gate, "reserve_live_peer") as reserve:
+                    with self.assertRaisesRegex(
+                            EngineError, "R1027_KERNEL_PEER_UID_NOT_INSTALLED_PROFILE"):
+                        self.gate.reserve_connected_peer(peer)
+                    reserve.assert_not_called()
 
     def test_exact_peer_policy_and_real_polkit_result_reserves_only_fixture(self):
         got = self.gate.reserve_live_peer(self.peer, self.rb)
@@ -122,6 +177,14 @@ class LinuxPinnedAdmissionUnitTests(unittest.TestCase):
 
 
 class LinuxPolkitRealRunnerContract(unittest.TestCase):
+    def test_socket_entrypoint_has_no_out_of_band_request_parameter(self):
+        tree = ast.parse(ADMISSION.read_text("utf-8"))
+        gate = next(n for n in tree.body if isinstance(n, ast.ClassDef)
+                    and n.name == "LinuxPinnedPeerReplayGate")
+        entry = next(n for n in gate.body if isinstance(n, ast.FunctionDef)
+                     and n.name == "reserve_connected_peer")
+        self.assertEqual([arg.arg for arg in entry.args.args], ["self", "peer"])
+        self.assertIn("peer.recv(", ADMISSION.read_text("utf-8"))
     def test_source_has_root_only_immutable_installed_identity(self):
         src = ADMISSION.read_text("utf-8")
         self.assertIn("class LinuxPinnedPeerReplayGate:", src)
@@ -182,6 +245,8 @@ class LinuxPolkitRealRunnerContract(unittest.TestCase):
         compile(script, "<r1026_unprivileged_real_client>", "exec")
         self.assertIn("socket.AF_UNIX", script)
         self.assertIn("client.sendall(", script)
+        self.assertIn("client.shutdown(socket.SHUT_WR)", script)
+        self.assertIn("approved.reserve_connected_peer(peer)", QA.read_text("utf-8"))
         self.assertIn("client.recv(2)", script)
         self.assertIn('real_pkcheck_allowed_fixture', QA.read_text("utf-8"))
 

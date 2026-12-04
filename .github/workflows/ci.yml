@@ -741,7 +741,7 @@ jobs:
           set -euo pipefail
           test "$R962_EXPECTED_SHA" = "$GITHUB_SHA"
           python3 -B tools/build_linux_trusted_runtime.py --output delivery/r1005-shared-bootstrap
-          printf '%s  %s\n' 'a531c0c890497e98dba004d839b2c7717f2f5c37f1d144f63d6f84c24f00c54d' 'delivery/r1005-shared-bootstrap/privileged_entry.py' | sha256sum --check
+          printf '%s  %s\n' '83e1dc14dc0763e512a30db7055ccabab252b2babac1959aa87db2ce91023ef6' 'delivery/r1005-shared-bootstrap/privileged_entry.py' | sha256sum --check
       - name: Install standard desktop prerequisites on disposable reviewed VM
         if: github.ref == 'refs/heads/feature/universal-install-engine' && github.event_name == 'workflow_dispatch'
         shell: bash

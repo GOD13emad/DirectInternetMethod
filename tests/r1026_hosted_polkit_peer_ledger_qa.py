@@ -177,6 +177,7 @@ def exercise() -> dict:
             "client=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM);"
             "client.connect(sys.argv[1]);"
             "client.sendall(base64.b64decode(sys.argv[2]));"
+            "client.shutdown(socket.SHUT_WR);"
             "answer=client.recv(2);"
             "assert answer == b'OK',repr(answer);"
             "client.close()"
@@ -195,13 +196,8 @@ def exercise() -> dict:
                 extra_groups=[], umask=0o077)
             with listener.accept()[0] as peer:
                 peer.settimeout(5)
-                received = bytearray()
-                while not received.endswith(b"\n") and len(received) < 65537:
-                    fragment = peer.recv(8192)
-                    require(fragment, "R1026_PEER_REQUEST_EOF")
-                    received.extend(fragment)
-                require(bytes(received) == req_bytes,
-                        "R1026_EXTERNAL_CLIENT_REQUEST_DRIFT")
+                # The gate must consume the exact half-closed socket frame;
+                # no detached test-controlled request is accepted here.
                 with TrustedLinuxRootFD(DEST) as verified:
                     with LinuxProtectedReplayLedger(verified) as ledger:
                         no_policy = LinuxPinnedPeerReplayGate(
@@ -247,7 +243,7 @@ def exercise() -> dict:
                         approved = LinuxPinnedPeerReplayGate(
                             verified, ledger, plan, policy_pin,
                             len(policy_bytes), ACTION, user.pw_uid)
-                        result = approved.reserve_live_peer(peer, req_bytes)
+                        result = approved.reserve_connected_peer(peer)
                         require(
                             result["status"] ==
                                 "R1026_OS_POLKIT_PEER_REPLAY_RESERVED_FIXTURE_ONLY"
@@ -285,6 +281,7 @@ def exercise() -> dict:
                             "status": "PASS_REAL_NONROOT_UNIX_PEER_POLKIT_ROOT_FD_LEDGER_FIXTURE",
                             "source": os.environ["GITHUB_SHA"],
                             "kernel_socket_peers": 1,
+                            "socket_request_read_inside_pinned_gate": True,
                             "nonroot_client_uid": user.pw_uid,
                             "fixed_qa_action": ACTION,
                             "protected_policy_sha256": policy_pin,
