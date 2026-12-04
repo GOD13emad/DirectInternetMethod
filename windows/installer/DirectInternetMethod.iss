@@ -133,6 +133,7 @@ const
   DIM_SERVICE_QUERY_STATUS = $0004;
   DIM_SERVICE_STOPPED = 1;
   DIM_SERVICE_STOP_PENDING = 3;
+  DIMInstallRegKey = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{B5388E8B-9AF3-41F4-87E2-01C9601A36CB}_is1';
 
 type
   TDIMServiceStatus = record
@@ -163,6 +164,8 @@ var
   DIMUpdateReceiptCompleted: Boolean;
   DIMTransactionId: String;
   DIMExpectedInstallerSHA: String;
+
+#include "VersionGuard.inc"
 
 function DIMIsHex64(const Value: String): Boolean;
 var
@@ -355,7 +358,7 @@ var
   Key: String;
 begin
   Result := False;
-  Key := 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{B5388E8B-9AF3-41F4-87E2-01C9601A36CB}_is1';
+  Key := DIMInstallRegKey;
   if RegQueryStringValue(HKCU, Key, 'InstallLocation', OtherDir) then
   begin
     Result := True;
@@ -460,6 +463,9 @@ begin
     Result := 'Existing Direct Internet Method installation is registered in a different location, or a previous unregistered program copy exists. Side-by-side installation refused.';
     exit;
   end;
+  Result := DIMMonotonicVersionGuard(DIMInstallRegKey, '{#MyAppVersion}');
+  if Result <> '' then
+    exit;
   if FileExists(StatePath) then
   begin
     Result := 'Direct Internet Method is active. Use Stop or Recovery before installing/upgrading.';
