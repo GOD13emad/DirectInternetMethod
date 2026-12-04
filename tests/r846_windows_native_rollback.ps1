@@ -481,6 +481,65 @@ try {
      originalRuntimeRestored=$true;productionBrokerAccepted=$false}
   }
   # R1031_REAL_SCM_PREUPDATE_DRIFT_END
+  # R1032_REAL_SCM_HEALTHY_NO_UPDATE_BEGIN
+  # The same installed, restarted Windows Service must also admit a HEALTHY
+  # protected runtime and safely finish its normal "already current" path.
+  # Check the OFFICIAL public latest-release version BEFORE sending SCM 131
+  # to avoid accidentally upgrading a disposable host if releases change.
+  if($forward){
+   $latest=Invoke-RestMethod -Uri 'https://api.github.com/repos/GOD13emad/DirectInternetMethod/releases/latest' -Method Get -TimeoutSec 30 -Headers @{'User-Agent'='DirectInternetMethod-R1032-Hosted-VM-QA'}
+   $latestTag=[string]$latest.tag_name
+   Require ($latestTag -cmatch '^v[0-9]+\.[0-9]+\.[0-9]+$' -and
+            ([version]$latestTag.Substring(1)) -le ([version]$targetVersion) -and
+            $latest.draft -eq $false -and $latest.prerelease -eq $false) 'R1032_LATEST_NOT_NEWER_BEFORE_CONTROL'
+   $updateDir=Join-Path $Priv 'UpdateTransactions'
+   Require (!(Test-Path -LiteralPath $updateDir) -or
+            @(Get-ChildItem -LiteralPath $updateDir -Force).Count -eq 0) 'R1032_START_CLEAN_STAGE'
+   $serviceLog=Join-Path $env:ProgramData 'DirectInternetMethod/service.log'
+   Require (Test-Path -LiteralPath $serviceLog) 'R1032_SERVICE_LOG_PRESENT'
+   $logSize=[IO.File]::ReadAllText($serviceLog).Length
+   $controlResult=& sc.exe control DirectInternetMethodSvc 131
+   Require ($LASTEXITCODE -eq 0) 'R1032_REAL_SCM_CTRL_UPDATE_SENT'
+   $deadline=[DateTime]::UtcNow.AddSeconds(85)
+   $delta=''
+   do {
+    $rawLog=[IO.File]::ReadAllText($serviceLog)
+    Require ($rawLog.Length -ge $logSize) 'R1032_LOG_NOT_TRUNCATED'
+    $delta=$rawLog.Substring($logSize)
+    if($delta.Contains('action-end:update:already-current')){break}
+    Start-Sleep -Seconds 1
+   } while([DateTime]::UtcNow -lt $deadline)
+   Require ($delta.Contains('installed-common-preupdate-readonly-verified:') -and
+            $delta.Contains('action-begin:update') -and
+            $delta.Contains('action-end:update:already-current')) 'R1032_ACTUAL_HEALTHY_SERVICE_PREFLIGHT_AND_NO_UPDATE'
+   Require (!$delta.Contains('update-handoff:') -and
+            !$delta.Contains('action-exception:update:')) 'R1032_NO_STAGE_OR_INNO'
+   $statusPath=Join-Path $env:ProgramData 'DirectInternetMethod/action-status.json'
+   $deadline=[DateTime]::UtcNow.AddSeconds(15)
+   $state=$null
+   do {
+    if(Test-Path -LiteralPath $statusPath){
+     $state=Get-Content -LiteralPath $statusPath -Raw|ConvertFrom-Json
+     if($state.action -ceq 'update' -and $state.phase -ceq 'done'){break}
+    }
+    Start-Sleep -Seconds 1
+   } while([DateTime]::UtcNow -lt $deadline)
+   Require ($null -ne $state -and $state.action -ceq 'update' -and
+            $state.phase -ceq 'done' -and $state.exitCode -eq 0) 'R1032_STATUS_DONE_ALREADY_CURRENT'
+   Require (!(Test-Path -LiteralPath $updateDir) -or
+            @(Get-ChildItem -LiteralPath $updateDir -Force).Count -eq 0) 'R1032_EMPTY_PENDING_AND_STAGE'
+   Require ((FileSha (Join-Path $Priv 'engine/manifest.json')) -ceq $build.runtimeManifestSha) 'R1032_RUNTIME_STILL_PINNED'
+   [void](Registered $targetVersion)
+   Require ((Get-Service -Name 'DirectInternetMethodSvc').Status -eq 'Running') 'R1032_SERVICE_RUNNING'
+   Require ((FileSha $Config) -ceq $configSha -and
+            (FileSha $Provider) -ceq $providerSha -and
+            (FileSha $Evidence) -ceq $evidenceSha) 'R1032_OWNER_DATA_UNCHANGED'
+   $report.healthyPreUpdate=[ordered]@{
+     realScmCustomControl=131;healthyInstalledRuntimeVerified=$true;
+     officialLatestTag=$latestTag;noNewerRelease=$true;
+     noInstallerOrStage=$true;ownerStateUnchanged=$true;productionBrokerAccepted=$false}
+  }
+  # R1032_REAL_SCM_HEALTHY_NO_UPDATE_END
  }
  Require ((Get-Content (Join-Path $App 'RELEASE.json') -Raw|ConvertFrom-Json).version -ceq $targetVersion) 'RC1_INSTALLED_VERSION'
  Require ((FileSha $Config) -ceq $configSha -and (FileSha $Provider) -ceq $providerSha -and (FileSha $Evidence) -ceq $evidenceSha) 'IN_PLACE_USER_DATA_PRESERVED'

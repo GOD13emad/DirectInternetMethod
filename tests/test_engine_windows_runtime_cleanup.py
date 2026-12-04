@@ -207,6 +207,25 @@ class RuntimeCleanup(unittest.TestCase):
                         body.index('R1031_REAL_SCM_REFUSED_TAMPER'))
         self.assertIn('finally {', body)
         self.assertIn('preUpdateAdmission', body)
+    def test_hosted_real_scm_update_healthy_runtime_no_newer_release(self):
+        src = (ROOT / "tests/r846_windows_native_rollback.ps1").read_text(
+            encoding="utf-8-sig")
+        begin = src.index("R1032_REAL_SCM_HEALTHY_NO_UPDATE_BEGIN")
+        end = src.index("R1032_REAL_SCM_HEALTHY_NO_UPDATE_END")
+        body = src[begin:end]
+        for marker in ('Invoke-RestMethod', 'releases/latest',
+                       'R1032_LATEST_NOT_NEWER_BEFORE_CONTROL',
+                       'sc.exe control', '131',
+                       'installed-common-preupdate-readonly-verified:',
+                       'action-end:update:already-current',
+                       'R1032_NO_STAGE_OR_INNO',
+                       'R1032_OWNER_DATA_UNCHANGED',
+                       'productionBrokerAccepted=$false'):
+            self.assertIn(marker, body)
+        self.assertLess(body.index('R1032_LATEST_NOT_NEWER_BEFORE_CONTROL'),
+                        body.index('sc.exe control'))
+        self.assertLess(body.index('sc.exe control'),
+                        body.index('action-end:update:already-current'))
     def test_existing_service_live_update_preflights_common_runtime_before_network(self):
         src = (SERVICE / "Program.cs").read_text("utf-8-sig")
         update = src.split("static async Task RunUpdateAsync()", 1)[1].split(
