@@ -16,6 +16,7 @@ import os
 import select
 import socket
 import sys
+import time
 
 from .broker_intent import compare_pinned_policy_intent, MAX_REQUEST_BYTES
 from .engine import EngineError, SHA_RE, require
@@ -96,10 +97,13 @@ class LinuxPinnedPeerReplayGate:
         require(identity["kernel_peer_uid"] == self._uid,
                 "R1027_KERNEL_PEER_UID_NOT_INSTALLED_PROFILE")
         previous_timeout = peer.gettimeout()
+        deadline = time.monotonic() + 3.0
         data = bytearray()
         try:
-            peer.settimeout(3.0)
             while len(data) < MAX_REQUEST_BYTES:
+                remaining = deadline - time.monotonic()
+                require(remaining > 0, "R1027_PEER_REQUEST_TOTAL_DEADLINE")
+                peer.settimeout(remaining)
                 try:
                     fragment = peer.recv(min(4096, MAX_REQUEST_BYTES - len(data)))
                 except (TimeoutError, OSError) as exc:
@@ -113,6 +117,9 @@ class LinuxPinnedPeerReplayGate:
                     break
             require(data.endswith(b"\n"),
                     "R1027_PEER_REQUEST_MISSING_TERMINATOR")
+            remaining = deadline - time.monotonic()
+            require(remaining > 0, "R1027_PEER_REQUEST_TOTAL_DEADLINE")
+            peer.settimeout(remaining)
             try:
                 extra = peer.recv(1)
             except (TimeoutError, OSError) as exc:

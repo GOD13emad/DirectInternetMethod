@@ -82,6 +82,21 @@ class LinuxPinnedAdmissionUnitTests(unittest.TestCase):
                 reserve.assert_called_once_with(peer, self.rb)
             self.assertEqual(peer.gettimeout(), 0.7)
 
+    def test_socket_request_has_total_deadline_not_per_recv_budget(self):
+        import socket
+        with ExitStack() as stack:
+            peer, client = socket.socketpair()
+            stack.enter_context(peer)
+            stack.enter_context(client)
+            client.sendall(b"{")
+            with mock.patch.object(self.mod.time, "monotonic",
+                                   side_effect=[100.0, 104.0]):
+                with mock.patch.object(
+                        self.gate, "reserve_live_peer") as reserve:
+                    with self.assertRaisesRegex(
+                            EngineError, "R1027_PEER_REQUEST_TOTAL_DEADLINE"):
+                        self.gate.reserve_connected_peer(peer)
+                    reserve.assert_not_called()
     def test_socket_received_request_rejects_noncanonical_framing(self):
         import socket
         cases = (
