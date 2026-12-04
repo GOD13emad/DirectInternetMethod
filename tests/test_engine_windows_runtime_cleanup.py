@@ -191,6 +191,17 @@ internal static class Probe
 
 
 class RuntimeCleanup(unittest.TestCase):
+    def test_existing_service_live_update_preflights_common_runtime_before_network(self):
+        src = (SERVICE / "Program.cs").read_text("utf-8-sig")
+        update = src.split("static async Task RunUpdateAsync()", 1)[1].split(
+            "// Registration consistency is a prerequisite", 1)[0]
+        preflight = update.index("NativeInstalledEngine.VerifyForCleanup(")
+        self.assertIn("CurrentVersion, AppContext.BaseDirectory", update)
+        self.assertIn("new Version(1, 5, 8, 0)", update)
+        self.assertIn("protectedRuntimeFiles < 1", update)
+        for marker in ("GetLatestUpdateAsync(", "PrepareProtectedTransactionDirectory(",
+                       "WriteJsonAtomic(PendingUpdatePath,", "Process.Start(psi)"):
+            self.assertLess(preflight, update.index(marker))
     def test_service_gate_precedes_irreversible_cleanup(self):
         src=(SERVICE/"Program.cs").read_text("utf-8-sig")
         final=src.split("static void FinalizePendingUpdate()",1)[1]

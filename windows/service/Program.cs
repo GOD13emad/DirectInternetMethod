@@ -336,6 +336,17 @@ internal static class Program
             if (File.Exists(PendingUpdatePath + ".tmp"))
                 throw new IOException("Interrupted native pending journal requires reconciliation; refusing another download.");
 
+            // Before a future forward updater makes any network or Inno handoff,
+            // verify its own installed protected common runtime and source plan.
+            // This is a read-only integrity prerequisite, never publisher trust
+            // or permission for an installed native broker. <=1.5.7 is legacy.
+            var protectedRuntimeFiles = NativeInstalledEngine.VerifyForCleanup(
+                CurrentVersion, AppContext.BaseDirectory);
+            if (CurrentVersion >= new Version(1, 5, 8, 0) && protectedRuntimeFiles < 1)
+                throw new InvalidDataException("Forward installed common runtime required.");
+            if (protectedRuntimeFiles > 0)
+                Log($"installed-common-preupdate-readonly-verified:{protectedRuntimeFiles}");
+
             Log("action-begin:update");
             WriteActionStatus(action, "running", null, "Checking official GitHub release.");
             using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(4));
