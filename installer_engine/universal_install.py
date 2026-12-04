@@ -12,6 +12,8 @@ import base64
 import hashlib
 import secrets
 from functools import wraps
+import os
+import sys
 from pathlib import Path
 from typing import Mapping, Protocol, runtime_checkable
 
@@ -578,6 +580,24 @@ class UniversalFixtureInstaller:
             require(pins == expected_intent["scope_pins"],
                     "UNIVERSAL_BROKER_SOURCE_PIN_DRIFT")
 
+    def _broker_fixture_ledger_allowed(self, ledger) -> bool:
+        """Only two exact existing fixture storage ports, never arbitrary subclasses.
+
+        Linux RootFD storage can now share the SINGLE broker state machine
+        with the portable coordinator, but this remains a *fixture-only*
+        admission and does not authenticate a publisher/policy or authorize
+        an installed OS-native product action. Never import fcntl on Windows.
+        """
+        from .broker_replay import BrokerReplayFixtureLedger
+        if type(ledger) is BrokerReplayFixtureLedger:
+            return ledger.control.platform == self.platform
+        if (self.platform == "linux-x86_64" and sys.platform == "linux"
+                and os.geteuid() == 0):
+            from .linux_protected_replay import LinuxProtectedReplayLedger
+            return (type(ledger) is LinuxProtectedReplayLedger
+                    and ledger.control.platform == self.platform)
+        return False
+
     @_serialized
     def execute_broker_bound(self, ledger, plan, policy_bytes: bytes,
                              policy_pin: str, request_bytes: bytes,
@@ -590,10 +610,8 @@ class UniversalFixtureInstaller:
         policy, replay ledger and caller, and restrict all mutation to this
         entry point. Unknown outcomes remain reserved for reconciliation.
         """
-        from .broker_replay import BrokerReplayFixtureLedger
         from .broker_intent import compare_native_transaction_policy_intent
-        require(type(ledger) is BrokerReplayFixtureLedger and
-                ledger.control.platform == self.platform,
+        require(self._broker_fixture_ledger_allowed(ledger),
                 "UNIVERSAL_BROKER_LEDGER_REQUIRED")
         binding = compare_native_transaction_policy_intent(
             plan, policy_bytes, policy_pin, request_bytes, expected_intent)
@@ -706,10 +724,8 @@ class UniversalFixtureInstaller:
         an already persisted terminal result can be retired. An applying
         reservation remains ambiguous and must not be inferred or retried.
         """
-        from .broker_replay import BrokerReplayFixtureLedger
         from .broker_intent import compare_native_transaction_policy_intent
-        require(type(ledger) is BrokerReplayFixtureLedger and
-                ledger.control.platform == self.platform,
+        require(self._broker_fixture_ledger_allowed(ledger),
                 "UNIVERSAL_BROKER_LEDGER_REQUIRED")
         from .broker_intent import compare_pinned_policy_intent
         binding = compare_pinned_policy_intent(

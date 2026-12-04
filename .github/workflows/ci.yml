@@ -741,7 +741,7 @@ jobs:
           set -euo pipefail
           test "$R962_EXPECTED_SHA" = "$GITHUB_SHA"
           python3 -B tools/build_linux_trusted_runtime.py --output delivery/r1005-shared-bootstrap
-          printf '%s  %s\n' '7c64bf565accd30f35e54a90355b2f8225e90352de0b52e0775506ec20a1a708' 'delivery/r1005-shared-bootstrap/privileged_entry.py' | sha256sum --check
+          printf '%s  %s\n' 'd25d4bad07191a40697c897a5ee16fa2d1c4607a2260aa0f5c3a88dbc3909a29' 'delivery/r1005-shared-bootstrap/privileged_entry.py' | sha256sum --check
       - name: Install standard desktop prerequisites on disposable reviewed VM
         if: github.ref == 'refs/heads/feature/universal-install-engine' && github.event_name == 'workflow_dispatch'
         shell: bash
@@ -770,7 +770,10 @@ jobs:
                    "installer_engine/broker_intent.py",
                    "installer_engine/linux_trusted_fd.py",
                    "installer_engine/engine.py",
-                   "installer_engine/native_plan.py")
+                   "installer_engine/native_plan.py",
+                   "installer_engine/universal_install.py",
+                   "tests/r1036_hosted_root_broker_bound_qa.py",
+                   "tests/test_engine_universal_install.py")
           for rel in paths:
               observed = pathlib.Path(rel).read_bytes().replace(b"\r\n", b"\n")
               tracked = subprocess.run(
@@ -839,6 +842,38 @@ jobs:
           test ! -e /run/dim-r1026-peer-binding-fixture.sock
           test ! -e /usr/share/polkit-1/actions/org.directinternetmethod.r1026.policy
 
+      - name: R1036 exact protected root-ledger through SAME common engine (fixture only)
+        if: inputs.linux_shared_runtime && github.ref == 'refs/heads/feature/universal-install-engine' && github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$R962_EXPECTED_SHA" = "$GITHUB_SHA"
+          # The preceding root-job SHA gate authenticates all imported files,
+          # including this runner and the common portable coordinator.
+          sudo -n /usr/bin/env CI=true GITHUB_ACTIONS=true GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_REF="$GITHUB_REF" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" R962_EXPECTED_SHA="$R962_EXPECTED_SHA" GITHUB_SHA="$GITHUB_SHA" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" /usr/bin/python3 -B tests/r1036_hosted_root_broker_bound_qa.py | tee delivery/r1036-root-broker-bound-evidence.json
+          python3 -B - <<'PY'
+          import json, pathlib, os
+          proof = json.loads(pathlib.Path("delivery/r1036-root-broker-bound-evidence.json").read_bytes())
+          assert proof["source"] == os.environ["GITHUB_SHA"]
+          assert proof["status"] == "R1036_ROOT_FD_BROKER_COMMON_ENGINE_PASS_FIXTURE"
+          assert proof["protected_root_mode"] == "0700"
+          assert proof["root_native_ledger_used_ids"] == 2
+          for name in ("protected_fd_fsync_store_used",
+                       "one_broker_state_machine_reused",
+                       "same_cross_platform_transaction_engine_reused",
+                       "one_successful_fixture_install_then_replay_denied",
+                       "one_failed_fixture_native_apply_recovered_after_fd_reopen"):
+              assert proof[name] is True,(name,proof[name])
+          for name in ("publisher_authenticated",
+                       "polkit_authorized_this_invocation",
+                       "privileged_broker_implemented",
+                       "native_product_installation_accepted",
+                       "physical_machine_touched", "hardware_power_cut_tested"):
+              assert proof[name] is False,(name,proof[name])
+          print("R1036_ROOT_FD_COMMON_BROKER_PORT_NOT_PRODUCT_AUTHORITY_PASS")
+          PY
+          test ! -e /run/dim-r1036-root-broker-bound-qa
+
       - name: Real root-owned bootstrap admission and reviewed fresh lifecycle
         shell: bash
         run: |
@@ -879,6 +914,7 @@ jobs:
             delivery/DirectInternetMethod_1.5.7_Linux_x86_64.zip
             delivery/r1025-root-replay-evidence.json
             delivery/r1026-peer-polkit-evidence.json
+            delivery/r1036-root-broker-bound-evidence.json
           if-no-files-found: error
           retention-days: 7
 
