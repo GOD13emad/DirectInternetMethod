@@ -362,11 +362,11 @@ internal static class Program
             // plan shape. It does NOT prove independent publisher provenance,
             // a complete recoverable old Inno baseline, or an OS-authorized
             // common-engine apply/abort/recover principal. Until those R995
-            // prerequisites are actually provisioned, never hand a newer
-            // package to Inno from a forward (>= 1.5.8) installed Service.
-            // Preserve <= 1.5.7 legacy behavior without retroactively
-            // claiming that it satisfies the stronger forward contract.
-            NativeInstalledEngine.RefuseUnprovisionedForwardNativeApply(CurrentVersion);
+            // prerequisites are actually provisioned, refuse BOTH a forward
+            // installed Service and a forward target offered to a legacy
+            // Service, before any protected stage/download/Inno handoff.
+            // Historic <=1.5.7 targets retain their previous scope only.
+            NativeInstalledEngine.RefuseUnprovisionedForwardNativeApply(CurrentVersion, package.Version);
             var approvedRoot = NativeProtectedUpdateAcl.PrepareProtectedTransactionDirectory(
                 AppContext.BaseDirectory);
             if (!string.Equals(approvedRoot, UpdatesDir,

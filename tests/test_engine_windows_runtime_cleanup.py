@@ -35,9 +35,20 @@ internal static class Probe
         var v = new Version(1,5,8,0);
         // R1033: exercise the SAME production native-upgrade fence in
         // compiled Windows code; no synthetic release or native install.
-        NativeInstalledEngine.RefuseUnprovisionedForwardNativeApply(new Version(1,5,7,0));
-        Denied(() => NativeInstalledEngine.RefuseUnprovisionedForwardNativeApply(v));
-        Denied(() => NativeInstalledEngine.RefuseUnprovisionedForwardNativeApply(new Version(1,5,9,0)));
+        // A legacy source must not auto-promote a future target that has
+        // no protected policy/rollback/broker. Older 1.5.4 -> 1.5.7 stays valid.
+        NativeInstalledEngine.RefuseUnprovisionedForwardNativeApply(
+            new Version(1,5,4,0), new Version(1,5,7,0));
+        NativeInstalledEngine.RefuseUnprovisionedForwardNativeApply(
+            new Version(1,5,6,0), new Version(1,5,7,0));
+        Denied(() => NativeInstalledEngine.RefuseUnprovisionedForwardNativeApply(
+            new Version(1,5,7,0), new Version(1,5,8,0)));
+        Denied(() => NativeInstalledEngine.RefuseUnprovisionedForwardNativeApply(
+            new Version(1,5,7,0), new Version(1,5,9,0)));
+        Denied(() => NativeInstalledEngine.RefuseUnprovisionedForwardNativeApply(
+            v, new Version(1,5,9,0)));
+        Denied(() => NativeInstalledEngine.RefuseUnprovisionedForwardNativeApply(
+            new Version(1,5,9,0), new Version(1,5,10,0)));
         Need(NativeInstalledEngine.RequiredPin(new Version(1,5,7,0), typeof(string).Assembly) == null);
         Denied(() => NativeInstalledEngine.RequiredPin(v, typeof(string).Assembly));
         Need(NativeInstalledEngine.RequiredPin(v, typeof(Probe).Assembly) == new string('A',64));
@@ -237,10 +248,10 @@ class RuntimeCleanup(unittest.TestCase):
             "// Registration consistency is a prerequisite", 1)[0]
         good = update.index("if (package is null)")
         stage = update.index("PrepareProtectedTransactionDirectory(")
-        self.assertIn("NativeInstalledEngine.RefuseUnprovisionedForwardNativeApply(CurrentVersion)", update[good:stage])
+        self.assertIn("NativeInstalledEngine.RefuseUnprovisionedForwardNativeApply(CurrentVersion, package.Version)", update[good:stage])
         policy = (SERVICE / "NativeInstalledEngine.cs").read_text("utf-8-sig")
-        fence = update.index("RefuseUnprovisionedForwardNativeApply(CurrentVersion)")
-        self.assertIn("if (installed >= new Version(1, 5, 8, 0))", policy)
+        fence = update.index("RefuseUnprovisionedForwardNativeApply(CurrentVersion, package.Version)")
+        self.assertIn("if (installed >= new Version(1, 5, 8, 0) || target >= new Version(1, 5, 8, 0))", policy)
         self.assertIn("R1033_FORWARD_APPLY_BROKER_AND_PREIMAGE_NOT_PROVISIONED", policy)
         self.assertIn("UnauthorizedAccessException", policy)
         self.assertLess(good, fence)

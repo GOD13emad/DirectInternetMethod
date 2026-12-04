@@ -25,12 +25,13 @@ internal static class NativeInstalledEngine
     }
 
     // Forward native apply has no independent publisher+preimage+OS broker
-    // authority yet. This is an explicit release fence, NOT a fixture flag.
-    // Legacy services <= 1.5.7 keep the historical updater behavior without
-    // acquiring any of the forward R995 production certifications.
-    internal static void RefuseUnprovisionedForwardNativeApply(Version installed)
+    // authority yet. Gate BOTH the installed service and the proposed
+    // target: legacy <= 1.5.7 must never bootstrap unprovisioned 1.5.8+.
+    // The historic <= 1.5.7 update route keeps its original scope;
+    // neither source nor target passing this check grants R995 authority.
+    internal static void RefuseUnprovisionedForwardNativeApply(Version installed, Version target)
     {
-        if (installed >= new Version(1, 5, 8, 0))
+        if (installed >= new Version(1, 5, 8, 0) || target >= new Version(1, 5, 8, 0))
             throw new UnauthorizedAccessException(
                 "R1033_FORWARD_APPLY_BROKER_AND_PREIMAGE_NOT_PROVISIONED: " +
                 "Read-only common preflight cannot authorize a native upgrade.");
