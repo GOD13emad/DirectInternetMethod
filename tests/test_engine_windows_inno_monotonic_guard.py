@@ -223,5 +223,91 @@ end;
 
 
 
+    def test_native_inno_runtime_hkcu_registry_ambiguity_fails_closed(self):
+        # Exactly one fresh synthetic current-user uninstall key, never the DIM AppId.
+        # Setup always aborts in InitializeSetup without installing anything.
+        if os.name != "nt":
+            self.skipTest("Requires Windows native Inno and Winreg")
+        import uuid
+        import winreg
+        compiler = next((p for p in (
+            Path(os.environ.get("LOCALAPPDATA", ""))
+            / "Programs/Inno Setup 6/ISCC.exe",
+            Path("C:/Program Files (x86)/Inno Setup 6/ISCC.exe"),
+            Path("C:/Program Files/Inno Setup 6/ISCC.exe"),
+        ) if p.is_file()), None)
+        if compiler is None:
+            self.skipTest("Genuine Inno compiler unavailable")
+        guid = str(uuid.uuid4()).upper()
+        subkey = (r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"
+                  + "\\" + "{" + guid + "}_is1")
+        with self.assertRaises(FileNotFoundError):
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, subkey):
+                pass
+        with tempfile.TemporaryDirectory(prefix="dim-r1040-hkcu-native-") as owned:
+            temporary = Path(owned)
+            shutil.copyfile(INCLUDE, temporary / "VersionGuard.inc")
+            marker = temporary / "readback.txt"
+            receipt = str(marker).replace("'", "''")
+            script = r'''[Setup]
+AppId=@@APPID@@
+AppName=R1040 Synthetic HKCU Registry Guard
+AppVersion=1.5.8
+PrivilegesRequired=lowest
+CreateAppDir=no
+Uninstallable=no
+OutputDir=.
+OutputBaseFilename=R1040-NO-INSTALL-HKCU-REGISTRY
+DisableProgramGroupPage=yes
+[Code]
+#include "VersionGuard.inc"
+function InitializeSetup(): Boolean;
+var Decision: String;
+begin
+  Decision := DIMMonotonicVersionGuard('@@SUBKEY@@', '1.5.8');
+  if Decision = '' then
+    SaveStringToFile('@@RECEIPT@@', 'FRESH_VERSION_PREFLIGHT_ONLY', False)
+  else if Pos('per-user DIM registration', Decision) > 0 then
+    SaveStringToFile('@@RECEIPT@@', 'HKCU_AMBIGUITY_DENIED', False);
+  Result := False;
+end;
+'''.replace('@@APPID@@', '{{' + guid + '}').replace('@@SUBKEY@@', subkey).replace('@@RECEIPT@@', receipt)
+            source = temporary / "NativeHKCURegistry.iss"
+            source.write_text(script, encoding="utf-8")
+            build = subprocess.run([str(compiler), "/Qp", str(source)],
+                                   cwd=temporary, text=True, capture_output=True,
+                                   timeout=60, check=False)
+            self.assertEqual(build.returncode, 0,
+                             (build.stdout + build.stderr)[-3000:])
+            executable = temporary / "R1040-NO-INSTALL-HKCU-REGISTRY.exe"
+            self.assertTrue(executable.is_file())
+            def run_once() -> str:
+                outcome = subprocess.run(
+                    [str(executable), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"],
+                    cwd=temporary, text=True, capture_output=True,
+                    timeout=20, check=False)
+                self.assertEqual(outcome.returncode, 1,
+                                 "A synthetic executable must not enter setup")
+                self.assertTrue(marker.is_file())
+                return marker.read_text(encoding="utf-8")
+            self.assertEqual(run_once(), "FRESH_VERSION_PREFLIGHT_ONLY")
+            # Even an error during synthetic value creation must retire the key.
+            created = False
+            try:
+                with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, subkey) as key:
+                    created = True
+                    winreg.SetValueEx(key, "DisplayVersion", 0, winreg.REG_SZ, "1.5.7")
+                self.assertEqual(run_once(), "HKCU_AMBIGUITY_DENIED")
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, subkey) as key:
+                    self.assertEqual(winreg.QueryValueEx(key, "DisplayVersion")[0],
+                                     "1.5.7")
+            finally:
+                if created:
+                    winreg.DeleteKey(winreg.HKEY_CURRENT_USER, subkey)
+            with self.assertRaises(FileNotFoundError):
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, subkey):
+                    pass
+
+
 if __name__ == "__main__":
     unittest.main()
