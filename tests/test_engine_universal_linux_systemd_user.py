@@ -41,6 +41,23 @@ class NativeUserSystemdOrchestratorContracts(unittest.TestCase):
         self.assertNotIn("Tailscale", source)
         self.assertIn("from installer_engine.universal_install import UniversalFixtureInstaller", source)
 
+    def test_r1035_real_systemd_user_uninstall_hard_exit_recovers(self):
+        source = RUNNER.read_text("utf8")
+        for marker in (
+            "--r1035-hard-exit-uninstall",
+            "--r1035-child-unregister",
+            "os._exit(79)",
+            "uninstall-applying",
+            "HARD_EXIT_NATIVE_UNREGISTER_COMPLETED",
+            "HARD_EXIT_RECOVERED_OLD_REAL_SYSTEMD_UNIT",
+            "R1035_HOSTED_USER_SYSTEMD_CRASH_RECOVERY_PASS",
+            "tx._native_uninstalled(",
+        ):
+            with self.subTest(marker=marker):
+                self.assertIn(marker, source)
+        self.assertIn('native_product_rollback_accepted": False', source)
+        self.assertNotIn("sudo ", source)
+        self.assertNotIn("systemctl --system", source)
     def test_restore_phase_links_native_unit_before_resume_while_code_is_old(self):
         source = RUNNER.read_text("utf8")
         self.assertIn("pending = engine._pending()", source)

@@ -310,7 +310,49 @@ def _child_replay_after_restoration(root_string: str, unit: str, sender) -> None
         sender.close()
 
 
-def main() -> None:
+def _r1035_child_unregistration(root_name: str, unit: str) -> None:
+    """QA ONLY: exit the child AFTER genuine user systemd unregister and receipt.
+
+    The parent is solely responsible for rollback. Never act on arbitrary
+    client-supplied paths: both objects must be this fixture's owned scratch.
+    """
+    root = Path(root_name).absolute()
+    must(root.parent == Path(tempfile.gettempdir()).resolve()
+         and root.name.startswith("dim-r928-universal-user-")
+         and root.is_dir() and not root.is_symlink()
+         and root.stat().st_uid == os.geteuid(), "R1035_FOREIGN_QA_ROOT")
+    must(unit.startswith("dim-r928-universal-")
+         and unit.endswith(".service")
+         and (root / unit).is_file()
+         and not (root / unit).is_symlink(), "R1035_FOREIGN_SYSTEMD_UNIT")
+    code, user = root / "code", root / "user"
+    native = SystemdUserFixtureAdapter(
+        root, unit, root / unit, code, user, root / "native-running.marker")
+    tx = UniversalFixtureInstaller(
+        root / "journal", PLATFORM, {"code": code, "user": user}, native)
+    must(tx._load()["phase"] == "uninstall-prepared"
+         and native.observed_version() == "1.5.7"
+         and native.quiesced(), "R1035_NOT_PREPARED")
+    real_unregister = native.unregister
+
+    def unregister_then_die(intent: dict) -> None:
+        real_unregister(intent)
+        record = tx._load()
+        must(record["phase"] == "uninstall-applying"
+             and tx._native_uninstalled(record) is True
+             and native.observed_version() is None
+             and not native._linked()
+             and native.quiesced(), "R1035_NATIVE_POSTUNREGISTER_DRIFT")
+        atomic_json(root / "r1035-native-unregistered.json", {
+            "schema": 1, "phase": "uninstall-applying",
+            "native_receipt": "completed", "native_unit_unlinked": True})
+        os._exit(79)
+
+    native.unregister = unregister_then_die
+    tx.apply_uninstall()
+    raise RuntimeError("R1035_CHILD_UNREGISTER_RETURNED")
+
+def main(*, hard_exit_uninstall: bool = False) -> None:
     must(sys.platform.startswith("linux") and os.geteuid() != 0,
          "R928_NON_ROOT_LINUX_REQUIRED")
     runtime = Path(os.environ.get("XDG_RUNTIME_DIR", "/nonexistent"))
@@ -446,6 +488,50 @@ def main() -> None:
                  "PROCESS_BOUNDARY_DUPLICATE_RESTART_OR_LOST_RUNTIME")
             steps.append("REAL_SEPARATE_PROCESS_RECOVERY_WITHOUT_SECOND_RESTART")
 
+            if hard_exit_uninstall:
+                # The earlier R928 test deliberately leaves a one-shot
+                # restore failure enabled on this in-memory adapter.
+                # Scope it to the old test; this mode tests a NEW crash
+                # after genuine unregister, not a second restore fault.
+                adapter.inject_post_resume = False
+                tx.begin_uninstall()
+                must(tx._load()["phase"] == "uninstall-prepared"
+                     and adapter.quiesced(), "R1035_PREUNREGISTER_DRIFT")
+                failed = subprocess.run(
+                    [sys.executable, "-B", "-m",
+                     "tools.native_fixtures.linux.RunUniversalSystemdUserFixture",
+                     "--r1035-child-unregister", str(root), unit],
+                    cwd=str(Path(__file__).resolve().parents[3]),
+                    capture_output=True, text=True, timeout=45,
+                    check=False)
+                must(failed.returncode == 79,
+                     "R1035_EXPECTED_REAL_CHILD_HARD_EXIT:" + failed.stderr[-350:])
+                observed = json.loads(
+                    (root / "r1035-native-unregistered.json").read_text("utf8"))
+                must(observed == {
+                    "schema": 1, "phase": "uninstall-applying",
+                    "native_receipt": "completed", "native_unit_unlinked": True},
+                     "R1035_HARD_EXIT_NATIVE_MARKER_DRIFT")
+                must(engine()._load()["phase"] == "uninstall-applying"
+                     and not adapter._linked()
+                     and adapter.observed_version() is None,
+                     "R1035_HARD_EXIT_NATIVE_UNREGISTER_COMPLETED")
+                try:
+                    engine().apply_uninstall()
+                except EngineError as e:
+                    must("UNIVERSAL_UNINSTALL_NOT_PREPARED" in str(e),
+                         "R1035_DUPLICATE_NATIVE_UNREGISTER_NOT_REFUSED")
+                else:
+                    raise RuntimeError("R1035_NATIVE_REENTRY_NOT_REFUSED")
+                restored = engine().recover()
+                must(restored["version"] == "1.5.7"
+                     and code_versions() == {"1.5.7"}
+                     and adapter._linked()
+                     and adapter._running("1.5.7")
+                     and hashlib.sha256(owner.read_bytes()).hexdigest() == owner_sha,
+                     "R1035_HARD_EXIT_RECOVERED_OLD_REAL_SYSTEMD_UNIT")
+                steps.append("HARD_EXIT_NATIVE_UNREGISTER_COMPLETED")
+                steps.append("HARD_EXIT_RECOVERED_OLD_REAL_SYSTEMD_UNIT")
             tx.begin_uninstall()
             tx.apply_uninstall()
             tx.finish_uninstall()
@@ -457,7 +543,9 @@ def main() -> None:
             steps.append("REAL_SYSTEMD_USER_UNINSTALL_AND_OWNER_DATA_PRESERVED")
 
             print(json.dumps({
-                "schema": 1, "status": STATUS, "unit": unit,
+                "schema": 1,
+                "status": STATUS if not hard_exit_uninstall else
+                "R1035_HOSTED_USER_SYSTEMD_CRASH_RECOVERY_PASS", "unit": unit,
                 "stages": steps, "owner_sha256": owner_sha,
                 "systemd_user_native_observation": True,
                 "native_root_systemd_polkit_install_accepted": False,
@@ -472,7 +560,14 @@ def main() -> None:
 
 if __name__ == "__main__":
     try:
-        main()
+        if len(sys.argv) == 4 and sys.argv[1] == "--r1035-child-unregister":
+            _r1035_child_unregistration(sys.argv[2], sys.argv[3])
+        elif sys.argv == [sys.argv[0], "--r1035-hard-exit-uninstall"]:
+            main(hard_exit_uninstall=True)
+        elif len(sys.argv) == 1:
+            main()
+        else:
+            raise RuntimeError("R1035_UNRECOGNIZED_FIXTURE_MODE")
     except Exception as e:
         print(json.dumps({"schema": 1,
                           "status": "FAIL_CLOSED_R928_UNIVERSAL_USER_SYSTEMD",
