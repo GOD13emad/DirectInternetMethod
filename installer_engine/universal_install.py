@@ -28,6 +28,7 @@ MAX_SNAPSHOT = 65536
 UPDATE_PHASES = frozenset(("preparing", "staged", "activated", "finalizing",
                            "restoring-code", "restoring-native"))
 UNINSTALL_PHASES = frozenset(("uninstall-preparing", "uninstall-prepared",
+                              "uninstall-applying",
                               "uninstall-finalizing",
                               "uninstall-restoring-code",
                               "uninstall-restoring-native"))
@@ -428,7 +429,16 @@ class UniversalFixtureInstaller:
                 "UNIVERSAL_UNINSTALL_NOT_PREPARED")
         require(self.adapter.quiesced() is True,
                 "UNIVERSAL_NATIVE_NOT_QUIESCED")
-        self.adapter.unregister(self._intent(doc))
+        # A native unregister may succeed before the caller returns or the
+        # process crashes. Never leave a repeatable "prepared" journal
+        # after crossing that boundary. On restart only recover/abort may
+        # interpret this ambiguous native outcome; never invoke twice.
+        intent = self._intent(doc)
+        doc["phase"] = "uninstall-applying"
+        self._write(doc)
+        require(self.adapter.quiesced() is True,
+                "UNIVERSAL_NATIVE_NOT_QUIESCED")
+        self.adapter.unregister(intent)
         return {"status": "UNIVERSAL_NATIVE_UNREGISTER_UNVERIFIED_FIXTURE"}
 
     @_serialized
@@ -438,7 +448,7 @@ class UniversalFixtureInstaller:
     def _finish_uninstall_locked(self, *, fault_after: str | None = None,
                         before_remove=None) -> dict:
         doc = self._load()
-        require(doc["phase"] in ("uninstall-prepared", "uninstall-finalizing"),
+        require(doc["phase"] in ("uninstall-applying", "uninstall-finalizing"),
                 "UNIVERSAL_UNINSTALL_NOT_READY")
         require(self._native_uninstalled(doc) is True and
                 self.adapter.observed_version() is None,

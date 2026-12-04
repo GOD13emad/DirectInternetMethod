@@ -894,6 +894,118 @@ raise RuntimeError("CHILD_DID_NOT_HARD_EXIT")
         self.assertNotIn("sc.exe", source)
         self.assertIn('"native_product_installation_accepted": False', source)
 
+    def test_r1034_real_process_exit_after_persisted_uninstall_applying(self):
+        self.cycle("1.5.6")
+        original = self.adapter.snapshot()
+        self.core.begin_uninstall()
+        child = r"""
+import os
+import sys
+from pathlib import Path
+from installer_engine.universal_install import UniversalFixtureInstaller
+from tests.test_engine_universal_install import FileNativeFixture
+
+base = Path(sys.argv[1])
+platform = sys.argv[2]
+adapter = object.__new__(FileNativeFixture)
+adapter.path = base / "mock-native-registration.json"
+adapter.receipt = base / "mock-native-completion.json"
+core = UniversalFixtureInstaller(
+    base / "managed-journal", platform,
+    {"protected": base / "managed-protected",
+     "user": base / "managed-user"}, adapter)
+
+def fatal_after_durable_mark(intent):
+    assert core._load()["phase"] == "uninstall-applying"
+    (base / "r1034-native-called").write_text(
+        "uninstall-applying", encoding="ascii")
+    os._exit(79)
+
+adapter.unregister = fatal_after_durable_mark
+core.apply_uninstall()
+raise AssertionError("NATIVE_CALLBACK_RETURNED")
+"""
+        root = Path(__file__).resolve().parents[1]
+        proc = subprocess.run(
+            [sys.executable, "-c", child, str(self.base), self.platform],
+            cwd=str(root), timeout=20, capture_output=True, text=True,
+            env=dict(os.environ, PYTHONPATH=str(root),
+                     PYTHONDONTWRITEBYTECODE="1"))
+        self.assertEqual(proc.returncode, 79, proc.stderr)
+        self.assertEqual((self.base / "r1034-native-called").read_text(
+            encoding="ascii"), "uninstall-applying")
+        self.assertEqual(self.new_engine()._load()["phase"],
+                         "uninstall-applying")
+        with self.assertRaisesRegex(EngineError, "UNIVERSAL_UNINSTALL_NOT_PREPARED"):
+            self.new_engine().apply_uninstall()
+        self.assertEqual(self.adapter.snapshot(), original)
+        result = self.new_engine().recover()
+        self.assertEqual(result["status"], "UNIVERSAL_UNINSTALL_ABORT_FIXTURE_ONLY")
+        self.assertEqual(result["version"], "1.5.6")
+        self.assertEqual(self.adapter.snapshot(), original)
+        self.assertEqual(set(self.state().values()), {"1.5.6"})
+        self.assertFalse(self.core.journal.exists())
+    def test_r1034_uninstall_native_once_after_durable_applying_mark(self):
+        self.cycle("1.5.6")
+        self.core.begin_uninstall()
+        seen = []
+        real_unregister = self.adapter.unregister
+
+        def observed_native_unregister(intent):
+            seen.append(self.core._load()["phase"])
+            return real_unregister(intent)
+
+        self.adapter.unregister = observed_native_unregister
+        self.core.apply_uninstall()
+        self.assertEqual(seen, ["uninstall-applying"])
+        with self.assertRaisesRegex(EngineError, "UNIVERSAL_UNINSTALL_NOT_PREPARED"):
+            self.new_engine().apply_uninstall()
+        self.assertEqual(seen, ["uninstall-applying"])
+        self.assertEqual(self.core.finish_uninstall()["status"],
+                         "UNIVERSAL_UNINSTALL_COMPLETE_FIXTURE_ONLY")
+        self.assertEqual(set(self.state().values()), {None})
+
+    def test_r1034_prior_receipt_before_unregister_does_not_finalize(self):
+        self.cycle("1.5.6")
+        original = self.adapter.snapshot()
+        self.core.begin_uninstall()
+        # Even a matching fixture completion receipt is not enough if this
+        # coordinator has never durably crossed the native-apply boundary.
+        intent = self.core._intent(self.core._load())
+        self.adapter.write(None)
+        self.adapter.receipt.write_bytes(
+            FileNativeFixture._fixture_receipt(intent))
+        with self.assertRaisesRegex(EngineError, "UNIVERSAL_UNINSTALL_NOT_READY"):
+            self.core.finish_uninstall()
+        self.assertTrue(self.core.uninstall.uninstall_path.exists())
+        self.assertEqual(self.new_engine().recover()["version"], "1.5.6")
+        self.assertEqual(self.adapter.snapshot(), original)
+        self.assertEqual(set(self.state().values()), {"1.5.6"})
+    def test_r1034_native_uninstall_interruption_requires_recover_not_retry(self):
+        self.cycle("1.5.6")
+        original = self.adapter.snapshot()
+        self.core.begin_uninstall()
+        seen = []
+        real_unregister = self.adapter.unregister
+
+        def interrupted_native_unregister(intent):
+            seen.append(self.core._load()["phase"])
+            raise EngineError("R1034_CUT_BEFORE_NATIVE_UNREGISTER")
+
+        self.adapter.unregister = interrupted_native_unregister
+        with self.assertRaisesRegex(EngineError, "R1034_CUT_BEFORE_NATIVE_UNREGISTER"):
+            self.core.apply_uninstall()
+        self.assertEqual(seen, ["uninstall-applying"])
+        with self.assertRaisesRegex(EngineError, "UNIVERSAL_UNINSTALL_NOT_PREPARED"):
+            self.new_engine().apply_uninstall()
+        self.assertEqual(seen, ["uninstall-applying"])
+        self.adapter.unregister = real_unregister
+        outcome = self.new_engine().recover()
+        self.assertEqual(outcome["status"], "UNIVERSAL_UNINSTALL_ABORT_FIXTURE_ONLY")
+        self.assertEqual(outcome["version"], "1.5.6")
+        self.assertEqual(self.adapter.snapshot(), original)
+        self.assertEqual(set(self.state().values()), {"1.5.6"})
+        self.assertFalse(self.core.journal.exists())
     def test_cross_platform_uninstall_preserves_external_owner_settings(self):
         self.cycle("1.5.6")
         owner = self.roots["user"] / "data" / "settings.json"
