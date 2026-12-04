@@ -97,6 +97,53 @@ class LinuxPinnedAdmissionUnitTests(unittest.TestCase):
                             EngineError, "R1027_PEER_REQUEST_TOTAL_DEADLINE"):
                         self.gate.reserve_connected_peer(peer)
                     reserve.assert_not_called()
+    def test_actual_kernel_socket_slow_drip_expires_total_deadline(self):
+        # Real monotonic clock and kernel socket, not a synthetic time mock.
+        # A per-recv timeout would allow this client to drip for >7 seconds.
+        import socket
+        import threading
+        import time
+
+        with ExitStack() as stack:
+            peer, client = socket.socketpair()
+            stack.enter_context(peer)
+            stack.enter_context(client)
+            peer.settimeout(0.7)
+            stop = threading.Event()
+
+            def drip():
+                for _ in range(12):
+                    if stop.is_set():
+                        return
+                    try:
+                        client.sendall(b"x")
+                    except OSError:
+                        return
+                    if stop.wait(0.62):
+                        return
+                try:
+                    client.shutdown(socket.SHUT_WR)
+                except OSError:
+                    pass
+
+            sender = threading.Thread(target=drip, daemon=True)
+            sender.start()
+            try:
+                start = time.monotonic()
+                with mock.patch.object(self.gate, "reserve_live_peer") as reserve:
+                    with self.assertRaisesRegex(
+                            EngineError,
+                            "R1027_PEER_REQUEST_(READ_FAILED|TOTAL_DEADLINE)"):
+                        self.gate.reserve_connected_peer(peer)
+                    elapsed = time.monotonic() - start
+                    self.assertGreaterEqual(elapsed, 2.4)
+                    self.assertLess(elapsed, 5.5)
+                    reserve.assert_not_called()
+                    self.gate._ledger.reserve.assert_not_called()
+                self.assertEqual(peer.gettimeout(), 0.7)
+            finally:
+                stop.set()
+                sender.join(timeout=1)
     def test_socket_received_request_rejects_noncanonical_framing(self):
         import socket
         cases = (
