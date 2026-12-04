@@ -12,6 +12,8 @@
 
 [Setup]
 AppId={{B5388E8B-9AF3-41F4-87E2-01C9601A36CB}
+; Serialize concurrent native Inno Setups across sessions before PrepareToInstall
+SetupMutex=DirectInternetMethodNativeSetup_B5388E8B_9AF3_41F4_87E2_01C9601A36CB,Global\DirectInternetMethodNativeSetup_B5388E8B_9AF3_41F4_87E2_01C9601A36CB
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 ; Match the native_readiness exact registered DisplayName contract.
