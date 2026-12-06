@@ -33,6 +33,11 @@ on:
         required: false
         type: string
         default: ''
+      native_broker_exact_private_forward:
+        description: 'R1049: actual private 1.5.7 to 1.5.8 native failure and shared VM fixture compensation (no crash modes)'
+        required: false
+        type: boolean
+        default: false
       native_broker_crash_recovery:
         description: 'R983: abrupt broker child exit after actual Inno failure, then cold recovery (VM-only)'
         required: false
@@ -1082,6 +1087,7 @@ jobs:
       R951_EXPECTED_SHA: ${{ inputs.native_broker_recovery_candidate_sha }}
       R980_EXPECTED_SHA: ${{ inputs.native_broker_recovery_candidate_sha }}
       R982_EXPECTED_SHA: ${{ inputs.native_broker_recovery_candidate_sha }}
+      R1049_EXACT_PRIVATE_FORWARD: ${{ inputs.native_broker_exact_private_forward }}
       R983_CRASH_RECOVERY: ${{ inputs.native_broker_crash_recovery }}
       R984_NATIVE_PREIMAGE: ${{ inputs.native_broker_native_preimage }}
       R992_PROTECTED_RECOVERY_MEDIA: ${{ inputs.native_broker_protected_recovery_media }}
@@ -1100,14 +1106,23 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.11'
-      - name: Build native exact-SHA private v1.5.7 (not public)
+      - name: Install existing pinned freezer for exact private forward mode
+        if: inputs.native_broker_exact_private_forward
+        run: python -m pip install --disable-pip-version-check --no-input "pyinstaller==6.22.3"
+      - name: Build native exact-SHA private candidate (not public)
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
-          & pwsh -NoProfile -NonInteractive -File tests/r846_windows_candidate_hosted_build.ps1
+          if($env:R1049_EXACT_PRIVATE_FORWARD -ceq 'true'){
+            & pwsh -NoProfile -NonInteractive -File tests/r846_windows_candidate_hosted_build.ps1 -ForwardVersion 1.5.8
+          }else{
+            & pwsh -NoProfile -NonInteractive -File tests/r846_windows_candidate_hosted_build.ps1
+          }
           if($LASTEXITCODE -ne 0){throw 'R982_EXACT_CANDIDATE_NOT_BUILT'}
       - name: R982 real Inno failure with one shared broker VM compensation
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ inputs.native_broker_exact_private_forward && github.token || '' }}
         run: |
           $ErrorActionPreference='Stop'
           & pwsh -NoProfile -NonInteractive -File tests/r980_windows_real_product_postfailure_vm.ps1 -CommonBrokerRecovery
@@ -1120,6 +1135,7 @@ jobs:
           path: |
             ${{ runner.temp }}/DIM_R980_REAL_POSTFAIL/R980_REAL_POSTFAIL.json
             ${{ runner.temp }}/DIM_R980_REAL_POSTFAIL/R982_REAL_NATIVE_BROKER_VM_RESULT.json
+            ${{ runner.temp }}/DIM_R1044_EXACT_157/R1049_RESTORED_157_VM_RESULT.json
           if-no-files-found: warn
           retention-days: 14
 

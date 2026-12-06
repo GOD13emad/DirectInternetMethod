@@ -1,7 +1,8 @@
 # R1044 QA only: original private 1.5.7 Inno installed and reinstalled in
 # a disposable GitHub-hosted Windows VM; full native rollback is NOT accepted.
 [CmdletBinding()]
-param([switch]$BaselineOnly)
+param([switch]$BaselineOnly,[switch]$RetainOriginalNativePair,
+ [switch]$RestorePreparedBaseline,[string]$BaselineReceiptSha256="")
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 $manifestSha='31891E3FD101D99EABB1D46330C47B85A792D903F12D968FB80DCF595235E6A4'
@@ -22,7 +23,7 @@ if($env:CI -cne 'true' -or $env:GITHUB_ACTIONS -cne 'true' -or
    $env:R1044_EXPECTED_SHA -cne $env:GITHUB_SHA -or
    [string]::IsNullOrWhiteSpace($env:GITHUB_WORKSPACE) -or
    [string]::IsNullOrWhiteSpace($env:RUNNER_TEMP) -or
-   [string]::IsNullOrWhiteSpace($env:GH_TOKEN)){
+   (!$RestorePreparedBaseline -and [string]::IsNullOrWhiteSpace($env:GH_TOKEN))){
  throw 'R1044_REVIEWED_GITHUB_VM_ONLY'
 }
 if((git -C $env:GITHUB_WORKSPACE rev-parse HEAD).Trim() -cne $env:GITHUB_SHA){
@@ -35,8 +36,21 @@ if(!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))
 if($BaselineOnly -and $env:R951_EXPECTED_SHA -cne $env:GITHUB_SHA){
  throw 'R1048_BASELINE_ONLY_REQUIRES_EXACT_FORWARD_SOURCE'
 }
+if($RetainOriginalNativePair -or $RestorePreparedBaseline){
+ if($env:R1049_EXACT_PRIVATE_FORWARD -cne 'true' -or
+    $env:R951_EXPECTED_SHA -cne $env:GITHUB_SHA -or
+    $env:R980_EXPECTED_SHA -cne $env:GITHUB_SHA -or
+    $env:R982_EXPECTED_SHA -cne $env:GITHUB_SHA -or
+    ($RetainOriginalNativePair -and (!$BaselineOnly -or $RestorePreparedBaseline)) -or
+    ($RestorePreparedBaseline -and ($BaselineOnly -or
+      $BaselineReceiptSha256 -cnotmatch '^[A-F0-9]{64}$' -or
+      ![string]::IsNullOrWhiteSpace($env:GH_TOKEN)))){
+  throw 'R1049_PREPARED_NATIVE_PAIR_MODE_DENIED'
+ }
+}
 $qa=Join-Path $env:RUNNER_TEMP 'DIM_R1044_EXACT_157'
-$reportPath=Join-Path $qa 'R1044_EXACT_157_VM_RESULT.json'
+$preparedReceipt=Join-Path $qa 'R1044_EXACT_157_VM_RESULT.json'
+$reportPath=if($RestorePreparedBaseline){Join-Path $qa 'R1049_RESTORED_157_VM_RESULT.json'}else{$preparedReceipt}
 $setup=Join-Path $qa 'DirectInternetMethod_1.5.7_Windows_Setup.exe'
 $app=Join-Path $env:LOCALAPPDATA 'Programs\DirectInternetMethod'
 $priv=Join-Path $env:ProgramFiles 'DirectInternetMethod\Privileged'
@@ -125,10 +139,18 @@ function Snapshot {
   uninstallExe=$exes[0].FullName
  }
 }
-if((Test-Path $qa) -or (Test-Path $app) -or
-   (Test-Path $priv) -or (Test-Path $reg)){throw 'R1044_NOT_A_FRESH_VM'}
-New-Item -ItemType Directory -Path $qa | Out-Null
+if(!$RestorePreparedBaseline){
+ if((Test-Path $qa) -or (Test-Path $app) -or
+    (Test-Path $priv) -or (Test-Path $reg)){throw 'R1044_NOT_A_FRESH_VM'}
+ New-Item -ItemType Directory -Path $qa | Out-Null
+}else{
+ if(!(Test-Path -LiteralPath $qa -PathType Container) -or (Test-Path -LiteralPath $reportPath) -or
+    ((Get-Item -LiteralPath $qa).Attributes -band [IO.FileAttributes]::ReparsePoint)){
+  throw 'R1049_RESTORE_SLOT_INVALID_OR_REPLAY'
+ }
+}
 try{
+ if(!$RestorePreparedBaseline){
  $meta=gh api "repos/GOD13emad/DirectInternetMethod/actions/artifacts/$artId" |
   ConvertFrom-Json
  Need ($LASTEXITCODE -eq 0) 'OFFICIAL_ARTIFACT_METADATA_READ'
@@ -153,7 +175,7 @@ try{
  Need ($LASTEXITCODE -eq 0) 'EXACT_681_MANAGED_AND_674_PRIVILEGED_SHA'
  $before=Snapshot
  $report.firstUninstaller=$before.uninstaller
- if($BaselineOnly){
+ if($BaselineOnly -and !$RetainOriginalNativePair){
   # Leave the actual pinned old installation for the existing R846 lifecycle.
   # No native compensation, publisher or production privilege is accepted.
   $report['baselinePreparedOnly']=$true
@@ -200,6 +222,18 @@ try{
   }finally{$inputStream.Dispose()}
   Need ((Hash $dst) -ceq $originalHashes[$name] -and (Hash $src) -ceq $originalHashes[$name]) 'R1045_ORIGINAL_PAIR_CUSTODY'
  }
+ if($RetainOriginalNativePair){
+  $report['baselinePreparedOnly']=$true
+  $report['baselineVersion']='1.5.7'
+  $report['baselineSetupSha']=$setupSha
+  $report['baselineManifestSha']=$manifestSha
+  $report['baselineGuiSha']=$guiSha
+  $report['baselineServiceSha']=$serviceSha
+  $report['baselineNativeSnapshot']=$before
+  $report['originalNativePairRetained']=$true
+  $report.status='PASS_R1048_EXACT_157_BASELINE_READY_VM_ONLY'
+  return
+ }
  New-Item -ItemType Directory -Path (Split-Path -Parent $userEvidence) -Force | Out-Null
  New-Item -ItemType Directory -Path (Split-Path -Parent $ownerData) -Force | Out-Null
  [IO.File]::WriteAllText($userEvidence,'R1044_USER_UNKNOWN_KEEP')
@@ -216,6 +250,48 @@ try{
  Need ((Hash $userEvidence) -ceq $userSha -and (Hash $ownerData) -ceq $ownerSha) 'OWNER_DATA_SURVIVED_REINSTALL'
  & pwsh @verifyArgs
  Need ($LASTEXITCODE -eq 0) 'RESTORED_681_MANAGED_AND_674_PRIVILEGED_SHA'
+ }else{
+  $receiptNode=Get-Item -LiteralPath $preparedReceipt -Force
+  Need (!$receiptNode.PSIsContainer -and
+    ($receiptNode.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0 -and
+    $receiptNode.Length -lt 65536 -and
+    (Hash $preparedReceipt) -ceq $BaselineReceiptSha256) 'R1049_JOURNAL_BOUND_BASELINE_RECEIPT'
+  $prepared=Get-Content -LiteralPath $preparedReceipt -Raw|ConvertFrom-Json -AsHashtable
+  Need ($prepared.source -ceq $env:GITHUB_SHA -and
+    $prepared.status -ceq 'PASS_R1048_EXACT_157_BASELINE_READY_VM_ONLY' -and
+    $prepared.originalNativePairRetained -eq $true -and
+    $prepared.baselineSetupSha -ceq $setupSha -and
+    $prepared.baselineManifestSha -ceq $manifestSha -and
+    $prepared.originalSource -ceq $originalSource -and $prepared.artifactId -eq $artId -and
+    !$prepared.productionBrokerAccepted -and !$prepared.nativeFullPreimageAccepted) 'R1049_PREPARED_NATIVE_PAIR_IDENTITY'
+  $before=$prepared.baselineNativeSnapshot
+  $report.firstUninstaller=$before.uninstaller
+  $escrow=Join-Path $qa 'r1045-native-pair'
+  $node=Get-Item -LiteralPath $escrow -Force
+  $readAcl=Get-Acl -LiteralPath $escrow
+  Need ($node.PSIsContainer -and ($node.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0 -and
+    $readAcl.AreAccessRulesProtected -and @($readAcl.Access).Count -eq 2) 'R1049_RETAINED_ESCROW_ACL'
+  foreach($ace in $readAcl.Access){
+   Need ($ace.AccessControlType -eq 'Allow' -and
+    $ace.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value -in @('S-1-5-18','S-1-5-32-544')) 'R1049_RETAINED_ESCROW_ONLY_ADMIN_SYSTEM'
+  }
+  $originalHashes=[ordered]@{}
+  $originalHashes[$before.uninstaller.name]=$before.uninstaller.exeSha
+  $originalHashes[$before.uninstaller.datName]=$before.uninstaller.datSha
+  foreach($name in $originalHashes.Keys){
+   Need ($name -cmatch '^unins[0-9]{3}[.](exe|dat)$' -and
+         $originalHashes[$name] -cmatch '^[A-F0-9]{64}$') 'R1049_RETAINED_PAIR_NAME_AND_PIN'
+   $f=Get-Item -LiteralPath (Join-Path $escrow $name) -Force
+   Need (!$f.PSIsContainer -and ($f.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0 -and
+    (Hash $f.FullName) -ceq $originalHashes[$name]) 'R1049_RETAINED_PAIR_BYTES'
+  }
+  $verify=Join-Path $env:GITHUB_WORKSPACE 'tests\r850_windows_privileged_manifest_attestation.ps1'
+  $verifyArgs=@('-NoProfile','-NonInteractive','-File',$verify,
+   '-UserRoot',$app,'-PrivilegedRoot',$priv,'-ExpectedVersion','1.5.7',
+   '-ExpectedManifestSha256',$manifestSha,'-ExpectedManagedFiles','681',
+   '-ExpectedPrivilegedFiles','674')
+  $after=Snapshot
+ }
  $d=@()
  foreach($field in @('scm','registry','acls','uninstaller')){
   $a=($before[$field]|ConvertTo-Json -Compress -Depth 10)
@@ -283,6 +359,11 @@ try{
  $report.selectedNativeSnapshotRestored=$report.selectedAclSddlExact
  & pwsh @verifyArgs
  Need ($LASTEXITCODE -eq 0) 'R1045_RESTORED_MANAGED_SHA_AFTER_LOG'
+ if($RestorePreparedBaseline){
+  # Do not uninstall the baseline again. Parent coordinator must resume it.
+  $report.status='PASS_R1049_SELECTED_NATIVE_PAIR_RESTORED_VM_ONLY'
+  return
+ }
  Need ((Hash $userEvidence) -ceq $userSha -and (Hash $ownerData) -ceq $ownerSha) 'R1045_OWNER_DATA_PRESERVED'
  $restoredUninstall=Start-Process -FilePath $recovered.uninstallExe -ArgumentList @(
    '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART') -PassThru -Wait -NoNewWindow

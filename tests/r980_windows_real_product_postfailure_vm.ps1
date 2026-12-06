@@ -44,14 +44,31 @@ $r994Mode=($env:R994_REGISTRAR_EXIT -ceq 'true')
 if($r994Mode -and !$r993Mode){
  throw 'R994_REQUIRES_REVIEWED_R993_OS_SCHEDULED_RECOVERY'
 }
+$exactForward=($env:R1049_EXACT_PRIVATE_FORWARD -ceq 'true')
+if($env:R1049_EXACT_PRIVATE_FORWARD -cnotin @('true','false','',$null)){
+ throw 'R1049_MODE_INVALID'
+}
+if($exactForward -and (!$CommonBrokerRecovery -or $r984Mode -or $r992Mode -or
+   $r993Mode -or $r994Mode -or $env:R983_CRASH_RECOVERY -ceq 'true' -or
+   [string]::IsNullOrWhiteSpace($env:GH_TOKEN))){
+ throw 'R1049_REVIEWED_IMMEDIATE_FORWARD_MODE_ONLY'
+}
+# Do not pass an artifact read token to the compiler/native children.
+$artifactReadToken=$null
+if($exactForward){
+ $artifactReadToken=$env:GH_TOKEN
+ [Environment]::SetEnvironmentVariable('GH_TOKEN',$null,'Process')
+}
 $Root=$env:GITHUB_WORKSPACE
 $Sha=$env:GITHUB_SHA
-$BuildDir=Join-Path $env:RUNNER_TEMP 'DIM_R846_NATIVE'
-$Build=Join-Path $BuildDir 'BUILD_R846.json'
+$BuildDir=Join-Path $env:RUNNER_TEMP $(if($exactForward){'DIM_FORWARD_ENGINE_NATIVE'}else{'DIM_R846_NATIVE'})
+$Build=Join-Path $BuildDir $(if($exactForward){'BUILD_FORWARD.json'}else{'BUILD_R846.json'})
 $QaDir=Join-Path $env:RUNNER_TEMP 'DIM_R980_REAL_POSTFAIL'
 $Report=Join-Path $QaDir 'R980_REAL_POSTFAIL.json'
 $Old=Join-Path $QaDir 'DirectInternetMethod_1.5.4_Windows_Setup.exe'
-$ProductInstaller=Join-Path $Root 'delivery\DirectInternetMethod_1.5.7_Windows_Setup.exe'
+$targetVersion=if($exactForward){'1.5.8'}else{'1.5.7'}
+$priorVersion=if($exactForward){'1.5.7'}else{'1.5.4'}
+$ProductInstaller=Join-Path $Root ('delivery\DirectInternetMethod_'+$targetVersion+'_Windows_Setup.exe')
 $ScriptSource=Join-Path $Root 'windows\installer\DirectInternetMethod.iss'
 $QaScript=Join-Path $Root 'windows\installer\R980_REAL_POSTFAIL_VM_ONLY.iss'
 $QaInstaller=Join-Path $QaDir 'R980_FAILED_PRODUCT_SETUP.exe'
@@ -241,7 +258,8 @@ if(!(Test-Path -LiteralPath $Build) -or (Test-Path -LiteralPath $QaDir) -or
  throw 'R980_NOT_FRESH_VM_OR_BUILD_MISSING'
 }
 $build=Get-Content -LiteralPath $Build -Raw | ConvertFrom-Json
-if($build.status -cne 'PASS_ISOLATED_HOSTED_V157_BUILD' -or $build.head -cne $Sha -or
+$expectedBuild=if($exactForward){'PASS_PRIVATE_FORWARD_ENGINE_BUILD_ONLY'}else{'PASS_ISOLATED_HOSTED_V157_BUILD'}
+if($build.status -cne $expectedBuild -or $build.version -cne $targetVersion -or $build.head -cne $Sha -or
    (ShaFile $ProductInstaller) -cne $build.installerSha){
  throw 'R980_BUILT_CANDIDATE_NOT_PINNED'
 }
@@ -264,6 +282,9 @@ try {
  Need (Test-Path -LiteralPath $iscc -PathType Leaf) 'INNO_COMPILER_PRESENT'
  ReplaceOnce 'OutputDir=..\..\delivery' ('OutputDir='+$QaDir)
  ReplaceOnce 'OutputBaseFilename=DirectInternetMethod_1.5.7_Windows_Setup' 'OutputBaseFilename=R980_FAILED_PRODUCT_SETUP'
+ if($exactForward){
+  ReplaceOnce 'OutputBaseFilename=DirectInternetMethod_{#MyAppVersion}_Windows_Setup' 'OutputBaseFilename=R980_FAILED_PRODUCT_SETUP'
+ }
  $oldCall='    InstallOrUpdateCtrldService();'+$LF+'    InstallOrUpdateService();'
  $newCall='    InstallOrUpdateCtrldService();'+$LF+
      "    RaiseException('R980_VM_ONLY_FORCED_NATIVE_POSTINSTALL_FAILURE');"+$LF+
@@ -271,19 +292,53 @@ try {
  ReplaceOnce $oldCall $newCall
  Need ($script:modified -cne $normalized) 'QA_ISS_COPY_CHANGED'
  [IO.File]::WriteAllText($QaScript,$script:modified,[Text.UTF8Encoding]::new($false))
- & $iscc /Qp $QaScript
+ if($exactForward){
+  Need ($build.manifestSha -cmatch '^[A-F0-9]{64}$' -and
+   (ShaFile (Join-Path $Root 'windows/manifest.json')) -ceq $build.manifestSha) 'R1049_FORWARD_BUILD_MANIFEST_PIN'
+  & $iscc /Qp "/DDIMForwardVersion=$targetVersion" "/DDIMForwardManifestSHA=$($build.manifestSha)" $QaScript
+ }else{ & $iscc /Qp $QaScript }
  Need ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $QaInstaller -PathType Leaf) -and
        (Get-Item $QaInstaller).Length -gt 50000000) 'ACTUAL_PRODUCT_QA_SETUP_COMPILED'
  Need ((ShaFile $ScriptSource) -ceq $originalHash -and
        (ShaFile $ProductInstaller) -ceq $build.installerSha) 'PRODUCTION_INSTALLER_UNCHANGED'
  $observed['qaInstallerSha']=ShaFile $QaInstaller
  # Pinned official public stable installer; never an arbitrary downloaded EXE.
- Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/GOD13emad/DirectInternetMethod/releases/download/v1.5.4/DirectInternetMethod_1.5.4_Windows_Setup.exe' -OutFile $Old -MaximumRedirection 5 -TimeoutSec 180
- Need ((Get-Item $Old).Length -eq 154270907 -and (ShaFile $Old) -ceq $OldSetupSha) 'EXACT_PUBLIC_STABLE_INSTALLER_PIN'
  $netBefore=Network
  $observed['networkBefore']=$netBefore
- Need ((Setup $Old) -eq 0) 'PUBLIC_STABLE_FRESH_INNO_INSTALL'
- Need ((NativeVersion) -ceq '1.5.4') 'PUBLIC_STABLE_HKLM_APPID'
+ if($exactForward){
+  $env:R1044_EXPECTED_SHA=$Sha
+  try{
+   $env:GH_TOKEN=$artifactReadToken
+   & pwsh -NoProfile -NonInteractive -File (Join-Path $Root 'tests/r1044_windows_exact_157_preimage_vm.ps1') -BaselineOnly -RetainOriginalNativePair
+   Need ($LASTEXITCODE -eq 0) 'R1049_ORIGINAL_BASELINE_AND_NATIVE_PAIR_PREPARED'
+  }finally{
+   [Environment]::SetEnvironmentVariable('GH_TOKEN',$null,'Process')
+   [Environment]::SetEnvironmentVariable('R1044_EXPECTED_SHA',$null,'Process')
+   $artifactReadToken=$null
+  }
+  $baselineDir=Join-Path $env:RUNNER_TEMP 'DIM_R1044_EXACT_157'
+  $baseReceipt=Join-Path $baselineDir 'R1044_EXACT_157_VM_RESULT.json'
+  $baseline=Get-Content -LiteralPath $baseReceipt -Raw|ConvertFrom-Json
+  Need ($baseline.source -ceq $Sha -and $baseline.status -ceq 'PASS_R1048_EXACT_157_BASELINE_READY_VM_ONLY' -and
+    $baseline.originalNativePairRetained -eq $true -and $baseline.artifactId -eq 15677791339) 'R1049_EXACT_PRIOR_NATIVE_RECEIPT'
+  $Old=Join-Path $baselineDir 'DirectInternetMethod_1.5.7_Windows_Setup.exe'
+  $OldSetupSha=$baseline.baselineSetupSha
+  $OldGuiSha=$baseline.baselineGuiSha
+  $OldSvcSha=$baseline.baselineServiceSha
+  Need ((ShaFile $Old) -ceq $OldSetupSha) 'R1049_ORIGINAL_PRIOR_MEDIA_PIN'
+  $observed['baselineVersion']=$priorVersion
+  $observed['targetVersion']=$targetVersion
+  $observed['r1049PriorReceiptSha']=ShaFile $baseReceipt
+  $provider=Join-Path $App 'app\router_gateway\providers.json'
+  Need (Test-Path -LiteralPath $provider -PathType Leaf) 'R1049_BASELINE_PROVIDER_PRESENT'
+  [IO.File]::AppendAllText($provider,[Environment]::NewLine+' ')
+  $providerSha=ShaFile $provider
+ }else{
+  Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/GOD13emad/DirectInternetMethod/releases/download/v1.5.4/DirectInternetMethod_1.5.4_Windows_Setup.exe' -OutFile $Old -MaximumRedirection 5 -TimeoutSec 180
+  Need ((Get-Item $Old).Length -eq 154270907 -and (ShaFile $Old) -ceq $OldSetupSha) 'EXACT_PUBLIC_STABLE_INSTALLER_PIN'
+  Need ((Setup $Old) -eq 0) 'PUBLIC_STABLE_FRESH_INNO_INSTALL'
+ }
+ Need ((NativeVersion) -ceq $priorVersion) 'PUBLIC_STABLE_HKLM_APPID'
  Need ((ShaFile $Gui) -ceq $OldGuiSha -and (ShaFile $ServiceExe) -ceq $OldSvcSha) 'PUBLIC_STABLE_INSTALLED_BINARY_HASHES'
  [void](New-Item -ItemType Directory -Path (Split-Path $OwnerFile) -Force)
  [IO.File]::WriteAllText($OwnerFile,'R980_OWNER_SETTINGS_PRESERVE')
@@ -364,11 +419,18 @@ try {
         $result.real_inno_native_restore_invoked_by_common_fixture -eq $true -and
         $result.native_production_broker_accepted -eq $false -and
         $result.real_product_failed_setup_exit -eq 67) 'R982_REAL_COMMON_BROKER_VM_EVIDENCE'
-  Need ((NativeVersion) -ceq '1.5.4' -and (ShaFile $Gui) -ceq $OldGuiSha -and
+  Need ((NativeVersion) -ceq $priorVersion -and (ShaFile $Gui) -ceq $OldGuiSha -and
         (ShaFile $ServiceExe) -ceq $OldSvcSha -and
         (Get-Service DirectInternetMethodSvc).Status -eq 'Running') 'R982_REAL_NATIVE_RETURNED_TO_OLD'
   Need ((ShaFile $OwnerFile) -ceq $ownerHash -and
         (ShaFile $UserEvidence) -ceq $evidenceHash) 'R982_UNTOUCHED_OWNER_DATA'
+  if($exactForward){
+   Need ($result.r1049_exact_private_forward -eq $true -and
+    $result.r1049_selected_native_pair_restored -eq $true -and
+    $result.r1049_restored_immutable_files -eq 680 -and
+    $result.r1049_prior_receipt_sha256 -ceq $observed.r1049PriorReceiptSha -and
+    (ShaFile $provider) -ceq $providerSha) 'R1049_COMMON_COMPENSATION_NATIVE_PREIMAGE_AND_PROVIDER'
+  }
   if($env:R983_CRASH_RECOVERY -ceq 'true'){
    Need ($result.r983_child_exit -eq 79 -and
          $result.r983_reopened_common_broker_recovered -eq $true -and

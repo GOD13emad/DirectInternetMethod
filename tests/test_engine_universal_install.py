@@ -181,9 +181,9 @@ class UniversalInstallCrossPlatform(unittest.TestCase):
         self.assertEqual(set(self.state().values()), {None})
 
 
-    def broker_bound_install_inputs(self):
+    def broker_bound_install_inputs(self, target="1.5.7"):
         from installer_engine.native_plan import NativePlan
-        sources = self.sources("1.5.7")
+        sources = self.sources(target)
         manifests = []
         for name, (root, _) in sources.items():
             path = root / "manifest.json"
@@ -192,10 +192,10 @@ class UniversalInstallCrossPlatform(unittest.TestCase):
             path.write_bytes(raw)
             sources[name] = root, hashlib.sha256(raw).hexdigest()
             manifests.append((name, manifest))
-        plan = NativePlan("Direct Internet Method", "1.5.7", self.platform,
+        plan = NativePlan("Direct Internet Method", target, self.platform,
                           "PINNED_CODE_LAYOUT_REQUIRES_TRUSTED_NATIVE_ADAPTER",
                           tuple(sorted(manifests)))
-        intent = self.expected_intent("install", None, "1.5.7",
+        intent = self.expected_intent("install", None, target,
                                       {n: p[1] for n, p in sources.items()})
         request = {"schema": 1, "product": plan.product, "platform": plan.platform,
                    "version": plan.version, "operation": "install",

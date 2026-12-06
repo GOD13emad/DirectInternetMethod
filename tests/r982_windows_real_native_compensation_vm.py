@@ -11,6 +11,8 @@ import ctypes
 import hashlib
 import json
 import os
+import re
+import stat
 from pathlib import Path
 import subprocess
 import sys
@@ -24,7 +26,8 @@ if os.name == "nt":
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from installer_engine.broker_replay import BrokerReplayFixtureLedger
-from installer_engine.engine import EngineError, atomic_json, require
+from installer_engine.engine import EngineError, atomic_json, no_links, require
+from installer_engine.broker_intent import _unique_pairs
 from installer_engine.native_receipt import intent_sha256
 from installer_engine.native_plan import NativePlan
 from installer_engine.universal_install import UniversalFixtureInstaller
@@ -35,6 +38,10 @@ SERVICE = "DirectInternetMethodSvc"
 OLD_SETUP_SHA = "FFB9A2AE19C2E89338EE12EE8DA133F5A16DBF4DCF961678C33D77D0C3843133"
 OLD_GUI_SHA = "BE9C78C0B5C007B4A46480D423079C219006B730D9589279AA466B0F14BCF00F"
 OLD_SVC_SHA = "2AE7EA11A94BFA3187BC7CDF63A37CB5CD5B55C313C3966330FD280ECC9ECE41"
+PRIVATE_157_SETUP_SHA = "D0E433FFAC6BFAFD1F049B8A1B3729291E1AC15FA7EE28850175200CAA90EEA5"
+PRIVATE_157_GUI_SHA = "2CA03FB38BE65394405561EFC2164DC662158487D3327514FD447B937301E32A"
+PRIVATE_157_SVC_SHA = "73A91E10AB93CBD3D7E2AE4116337FD200DEE9D51311E78460A9C1B321BF352B"
+PRIVATE_157_MANIFEST_SHA = "31891E3FD101D99EABB1D46330C47B85A792D903F12D968FB80DCF595235E6A4"
 STATUS = "R982_REAL_INNO_FAILED_OLD_RESTORED_VIA_COMMON_BROKER"
 REPORT_NAME = "R982_REAL_NATIVE_BROKER_VM_RESULT.json"
 
@@ -139,13 +146,127 @@ def _setup(path: Path) -> int:
     return int(result.returncode)
 
 
+def _exact_forward_mode() -> bool:
+    mode = os.environ.get("R1049_EXACT_PRIVATE_FORWARD", "false")
+    require(mode in ("true", "false", ""), "R1049_MODE_INVALID")
+    if mode == "true":
+        require(all(os.environ.get(key, "false") in ("false", "") for key in
+                    ("R983_CRASH_RECOVERY", "R984_NATIVE_PREIMAGE",
+                     "R992_PROTECTED_RECOVERY_MEDIA", "R993_OS_SCHEDULED_RECOVERY",
+                     "R994_REGISTRAR_EXIT")),
+                "R1049_LEGACY_CRASH_MODES_NOT_YET_SUPPORTED")
+    return mode == "true"
+
+
+def _remove_failed_forward_vm_install(app: Path, priv: Path) -> None:
+    # Only from guarded disposable VM, after exact failed target identity.
+    # Never invoke an arbitrary registry command or remove a directory tree.
+    no_links(app)
+    no_links(priv)
+    require(_version() == "1.5.8", "R1049_FAILED_TARGET_REGISTRATION")
+    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, APP_ID, 0,
+                        winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
+        command = winreg.QueryValueEx(key, "UninstallString")[0]
+        install_location = winreg.QueryValueEx(key, "InstallLocation")[0]
+    require(isinstance(install_location, str) and
+            os.path.normcase(os.path.normpath(install_location)) ==
+            os.path.normcase(os.path.normpath(str(app))),
+            "R1049_FAILED_INSTALL_ROOT_DRIFT")
+    for hive, view in ((winreg.HKEY_CURRENT_USER, winreg.KEY_WOW64_64KEY),
+                       (winreg.HKEY_CURRENT_USER, winreg.KEY_WOW64_32KEY),
+                       (winreg.HKEY_LOCAL_MACHINE, winreg.KEY_WOW64_32KEY)):
+        try:
+            with winreg.OpenKey(hive, APP_ID, 0, winreg.KEY_READ | view):
+                raise EngineError("R1049_AMBIGUOUS_NATIVE_REGISTRATION")
+        except FileNotFoundError:
+            pass
+    entries = [p for p in app.iterdir()
+               if re.fullmatch(r"unins[0-9]{3}[.](exe|dat|msg)", p.name, re.I)]
+    exes = [p for p in entries if p.suffix.lower() == ".exe"]
+    datas = [p for p in entries if p.suffix.lower() == ".dat"]
+    require(len(exes) == len(datas) == 1 and len(entries) <= 3 and
+            all(p.stem.casefold() == exes[0].stem.casefold() for p in entries),
+            "R1049_FAILED_TARGET_UNINSTALL_PAIR")
+    for p in entries:
+        no_links(p)
+        st = p.lstat()
+        require(stat.S_ISREG(st.st_mode) and not
+                (st.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT),
+                "R1049_FAILED_TARGET_UNINSTALL_REPARSE")
+    require(isinstance(command, str) and command.casefold() == ('"' + str(exes[0]) + '"').casefold(),
+            "R1049_FAILED_TARGET_UNINSTALL_COMMAND_DRIFT")
+    result = subprocess.run([str(exes[0]), "/VERYSILENT",
+                             "/SUPPRESSMSGBOXES", "/NORESTART"], timeout=600)
+    require(result.returncode == 0 and _version() is None,
+            "R1049_FAILED_TARGET_UNINSTALL_NOT_COMPLETE")
+    for member in ("engine", "engine-plan"):
+        path = priv / member
+        if path.exists():
+            no_links(path)
+            require(path.is_dir() and not any(p.is_file() for p in path.rglob("*")),
+                    "R1049_FORWARD_RUNTIME_NOT_RETIRED")
+    _wait_state("MISSING", seconds=30)
+
+
 class RealInnoVmAdapter:
     """No added native authority. Only pinned test-VM SCM/Inno callbacks."""
 
     def __init__(self, qa: Path, *, new_gui: str, new_service: str,
-                 failed_setup_sha: str, recovery_observation: dict | None = None):
+                 failed_setup_sha: str, recovery_observation: dict | None = None,
+                 forward_build: dict | None = None):
         self.qa = qa
+        self.exact_forward = _exact_forward_mode()
+        self.old_version = "1.5.7" if self.exact_forward else "1.5.4"
+        self.target_version = "1.5.8" if self.exact_forward else "1.5.7"
+        self.old_setup_sha = PRIVATE_157_SETUP_SHA if self.exact_forward else OLD_SETUP_SHA
+        self.old_gui_sha = PRIVATE_157_GUI_SHA if self.exact_forward else OLD_GUI_SHA
+        self.old_svc_sha = PRIVATE_157_SVC_SHA if self.exact_forward else OLD_SVC_SHA
         self.old_setup = qa / "DirectInternetMethod_1.5.4_Windows_Setup.exe"
+        self.baseline_receipt = None
+        self.baseline_receipt_pin = None
+        self.selected_native_restore = None
+        self.prior_pair = {}
+        self.owner_files = {}
+        self.owner_hashes = {}
+        self.forward_build = forward_build
+        if self.exact_forward:
+            require(os.environ.get("R951_EXPECTED_SHA") == os.environ.get("GITHUB_SHA")
+                    and isinstance(forward_build, dict)
+                    and all(isinstance(forward_build.get(k), str) and
+                            re.fullmatch(r"[A-F0-9]{64}", forward_build[k])
+                            for k in ("manifestSha", "runtimeManifestSha")),
+                    "R1049_FORWARD_SOURCE_BUILD_PINS")
+
+            baseline_dir = qa.parent / "DIM_R1044_EXACT_157"
+            self.old_setup = baseline_dir / "DirectInternetMethod_1.5.7_Windows_Setup.exe"
+            self.baseline_receipt = baseline_dir / "R1044_EXACT_157_VM_RESULT.json"
+            require(self.baseline_receipt.is_file() and not self.baseline_receipt.is_symlink()
+                    and self.baseline_receipt.stat().st_size < 65536,
+                    "R1049_BASELINE_RECEIPT_REQUIRED")
+            no_links(self.baseline_receipt)
+            raw = self.baseline_receipt.read_bytes()
+            baseline = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique_pairs)
+            require(baseline["status"] == "PASS_R1048_EXACT_157_BASELINE_READY_VM_ONLY"
+                    and baseline["source"] == os.environ["GITHUB_SHA"]
+                    and baseline["originalSource"] == "ca6ea0926e4580e60fbba1b8701d4d863ded272e"
+                    and baseline["artifactId"] == 15677791339
+                    and baseline["baselineSetupSha"] == PRIVATE_157_SETUP_SHA
+                    and baseline["baselineManifestSha"] == PRIVATE_157_MANIFEST_SHA
+                    and baseline["originalNativePairRetained"] is True
+                    and baseline["nativeFullPreimageAccepted"] is False
+                    and baseline["productionBrokerAccepted"] is False,
+                    "R1049_BASELINE_RECEIPT_IDENTITY")
+            self.baseline_receipt_pin = hashlib.sha256(raw).hexdigest().upper()
+            pair = baseline["firstUninstaller"]
+            exe, dat = pair["name"], pair["datName"]
+            require(re.fullmatch(r"unins[0-9]{3}[.]exe", exe) and
+                    re.fullmatch(r"unins[0-9]{3}[.]dat", dat) and
+                    exe[:-4] == dat[:-4] and
+                    all(re.fullmatch(r"[A-F0-9]{64}", pair[key])
+                        for key in ("exeSha", "datSha")),
+                    "R1049_PRIOR_PAIR_BASENAME_OR_PIN")
+            self.prior_pair = {exe: pair["exeSha"], dat: pair["datSha"]}
+            self._verify_prior_pair_assets()
         if os.environ.get("R992_PROTECTED_RECOVERY_MEDIA") == "true":
             require(not self.old_setup.exists() and not self.old_setup.is_symlink(),
                     "R992_DUPLICATE_UNPROTECTED_PRIOR_MEDIA")
@@ -163,20 +284,35 @@ class RealInnoVmAdapter:
         self.after_failure = None
         self.restored_receipt = None
         self.old_setup_run = False
+        if self.exact_forward:
+            app = self.gui.parent.parent
+            self.owner_files = {
+                "provider": app / "app" / "router_gateway" / "providers.json",
+                "unknown": app / "evidence" / "R980_KEEP.txt",
+                "config": Path(os.environ["ProgramData"]) / "DirectInternetMethod" /
+                          "UserConfig" / "r980-private-settings.txt",
+            }
+            self.owner_hashes = self._observe_owner_data()
+            _pin(app / "manifest.json", PRIVATE_157_MANIFEST_SHA)
+            self._verify_installed_prior_pair()
+            no_links(self.old_setup)
+            no_links(self.failed_setup)
         # Exact public old Setup is independently pinned at two read boundaries.
-        _pin(self.old_setup, OLD_SETUP_SHA)
+        _pin(self.old_setup, self.old_setup_sha)
         _pin(self.failed_setup, failed_setup_sha)
         if recovery_observation is None:
-            require(_version() == "1.5.4" and
-                    _sha(self.gui) == OLD_GUI_SHA and
-                    _sha(self.service) == OLD_SVC_SHA and
+            require(_version() == self.old_version and
+                    _sha(self.gui) == self.old_gui_sha and
+                    _sha(self.service) == self.old_svc_sha and
                     _service_state() == "RUNNING",
                     "R982_NATIVE_BASELINE_IDENTITY_INVALID")
+            if self.exact_forward:
+                self._verify_prior_managed()
         else:
             # The recovery process never executed the failed installation.
             # Its live native observations must match the durable failure
             # observation checked against the existing transaction intent.
-            require(_version() == "1.5.7" and
+            require(_version() == self.target_version and
                     _sha(self.gui) == self.new_gui and
                     _sha(self.service) == self.new_service,
                     "R983_NATIVE_STATE_CHANGED_AFTER_CHILD_EXIT")
@@ -187,10 +323,62 @@ class RealInnoVmAdapter:
                     "installer_exit_code")
             }
 
+    def _verify_prior_pair_assets(self) -> None:
+        _pin(self.baseline_receipt, self.baseline_receipt_pin)
+        escrow = self.baseline_receipt.parent / "r1045-native-pair"
+        no_links(escrow)
+        require(escrow.is_dir() and {p.name for p in escrow.iterdir()} == set(self.prior_pair),
+                "R1049_PRIOR_PAIR_ESCROW_SCOPE")
+        for name, digest in self.prior_pair.items():
+            path = escrow / name
+            no_links(path)
+            _pin(path, digest)
+
+    def _verify_installed_prior_pair(self) -> None:
+        app = self.gui.parent.parent
+        for name, digest in self.prior_pair.items():
+            path = app / name
+            no_links(path)
+            _pin(path, digest)
+
+    def _observe_owner_data(self) -> dict:
+        result = {}
+        for name, path in self.owner_files.items():
+            no_links(path)
+            require(path.is_file() and not path.is_symlink(),
+                    "R1049_OWNER_SENTINEL_MISSING")
+            result[name] = _sha(path)
+        return result
+
+    def _verify_prior_managed(self) -> None:
+        from installer_engine.native_readiness import windows_flat_native_postflight
+        prior = windows_flat_native_postflight(
+            self.gui.parent.parent / "manifest.json", PRIVATE_157_MANIFEST_SHA,
+            self.gui.parent.parent, self.service.parent.parent)
+        require(prior["version"] == self.old_version and
+                prior["verified_immutable_files"] == {"user": 6, "privileged": 674}
+                and prior["native_installation_accepted"] is False
+                and prior["publisher_authenticated"] is False,
+                "R1049_PRIOR_680_IMMUTABLE_BYTES")
+
+    def _verify_failed_forward_pins(self) -> None:
+        app, priv = self.gui.parent.parent, self.service.parent.parent
+        for path, digest in ((app / "manifest.json", self.forward_build["manifestSha"]),
+                             (priv / "engine" / "manifest.json", self.forward_build["runtimeManifestSha"])):
+            no_links(path)
+            _pin(path, digest)
+
     def snapshot(self) -> bytes:
         # Bounded metadata preimage, NOT complete SCM/ACL/Inno OS preimage.
         doc = {"schema": 1, "version": _version(), "gui": _sha(self.gui),
-               "service": _sha(self.service), "old_setup": OLD_SETUP_SHA}
+               "service": _sha(self.service), "old_setup": self.old_setup_sha}
+        if self.exact_forward:
+            self._verify_prior_pair_assets()
+            self._verify_installed_prior_pair()
+            _pin(self.gui.parent.parent / "manifest.json", PRIVATE_157_MANIFEST_SHA)
+            doc["selected_native_preimage_sha256"] = self.baseline_receipt_pin
+            doc["original_uninstaller_pair_sha256"] = self.prior_pair
+            doc["owner_data_sha256"] = self._observe_owner_data()
         return json.dumps(doc, sort_keys=True, separators=(",", ":")).encode()
 
     def observed_version(self) -> str | None:
@@ -203,13 +391,18 @@ class RealInnoVmAdapter:
         return _service_state() == "STOPPED"
 
     def apply(self, target_version: str, intent: dict) -> None:
-        require(target_version == "1.5.7" and
-                intent["old"] == "1.5.4" and
+        require(target_version == self.target_version and
+                intent["old"] == self.old_version and
                 intent["operation"] == "upgrade" and
                 intent["new"] == target_version,
                 "R982_NATIVE_APPLY_TARGET_INVALID")
-        _pin(self.old_setup, OLD_SETUP_SHA)
+        _pin(self.old_setup, self.old_setup_sha)
         _pin(self.failed_setup, self.failed_setup_sha)
+        if self.exact_forward:
+            self._verify_prior_pair_assets()
+            self._verify_installed_prior_pair()
+            require(self._observe_owner_data() == self.owner_hashes,
+                    "R1049_OWNER_PREIMAGE_CHANGED_BEFORE_APPLY")
         self.failed_exit = _setup(self.failed_setup)
         self.after_failure = {
             "registered_version": _version(),
@@ -218,11 +411,15 @@ class RealInnoVmAdapter:
             "installer_exit_code": self.failed_exit,
         }
         require(self.failed_exit == 67 and
-                self.after_failure["registered_version"] == "1.5.7" and
+                self.after_failure["registered_version"] == self.target_version and
                 self.after_failure["gui_sha256"] == self.new_gui and
                 self.after_failure["service_sha256"] == self.new_service,
                 "R982_REAL_INNO_POSTINSTALL_FAILURE_NOT_REPRODUCED")
-        # The production 1.5.7 is installed partially despite the error.
+        if self.exact_forward:
+            self._verify_failed_forward_pins()
+            require(self._observe_owner_data() == self.owner_hashes,
+                    "R1049_OWNER_PREIMAGE_CHANGED_BY_FAILED_APPLY")
+        # A candidate is installed partially despite the error.
         raise EngineError("R982_EXPECTED_INNO_POSTINSTALL_FAILURE")
 
     def completed(self, intent: dict) -> bytes | None:
@@ -231,32 +428,77 @@ class RealInnoVmAdapter:
 
     def restore(self, snapshot: bytes, intent: dict) -> None:
         doc = json.loads(snapshot)
-        require(doc == {"schema": 1, "version": "1.5.4",
-                        "gui": OLD_GUI_SHA, "service": OLD_SVC_SHA,
-                        "old_setup": OLD_SETUP_SHA} and
-                intent["old"] == "1.5.4" and
+        expected = {"schema": 1, "version": self.old_version,
+                    "gui": self.old_gui_sha, "service": self.old_svc_sha,
+                    "old_setup": self.old_setup_sha}
+        if self.exact_forward:
+            expected["selected_native_preimage_sha256"] = self.baseline_receipt_pin
+            expected["original_uninstaller_pair_sha256"] = self.prior_pair
+            expected["owner_data_sha256"] = self.owner_hashes
+        require(doc == expected and
+                intent["old"] == self.old_version and
                 self.after_failure is not None,
                 "R982_NATIVE_RESTORE_PREIMAGE_DRIFT")
-        _pin(self.old_setup, OLD_SETUP_SHA)
+        _pin(self.old_setup, self.old_setup_sha)
+        if self.exact_forward:
+            require(self.failed_exit == 67 and _version() == self.target_version and
+                    _sha(self.gui) == self.new_gui and _sha(self.service) == self.new_service,
+                    "R1049_FAILED_TARGET_IDENTITY_BEFORE_COMPENSATION")
+            self._verify_prior_pair_assets()
+            self._verify_failed_forward_pins()
+            require(self._observe_owner_data() == self.owner_hashes,
+                    "R1049_OWNER_PREIMAGE_CHANGED_BEFORE_COMPENSATION")
+            _remove_failed_forward_vm_install(self.gui.parent.parent,
+                                             self.service.parent.parent)
+            require(self._observe_owner_data() == self.owner_hashes,
+                    "R1049_OWNER_PREIMAGE_CHANGED_BY_NATIVE_UNINSTALL")
         if _setup(self.old_setup) != 0:
             raise EngineError("R982_NATIVE_PINNED_OLD_SETUP_RESTORE_FAILED")
         self.old_setup_run = True
+        if self.exact_forward:
+            env = dict(os.environ, R1044_EXPECTED_SHA=os.environ["GITHUB_SHA"])
+            require(not env.get("GH_TOKEN"), "R1049_ARTIFACT_TOKEN_MUST_BE_RETIRED")
+            helper = Path(os.environ["GITHUB_WORKSPACE"]) / "tests" / "r1044_windows_exact_157_preimage_vm.ps1"
+            result = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-File",
+                                     str(helper), "-RestorePreparedBaseline",
+                                     "-BaselineReceiptSha256", self.baseline_receipt_pin],
+                                    env=env, timeout=600)
+            require(result.returncode == 0, "R1049_SELECTED_NATIVE_PAIR_RESTORE_FAILED")
+            restored = json.loads((self.baseline_receipt.parent /
+                "R1049_RESTORED_157_VM_RESULT.json").read_text(encoding="utf-8-sig"))
+            require(restored["source"] == os.environ["GITHUB_SHA"] and
+                    restored["status"] == "PASS_R1049_SELECTED_NATIVE_PAIR_RESTORED_VM_ONLY" and
+                    restored["originalUninstallerByteRestored"] is True and
+                    restored["selectedNativeSnapshotRestored"] is True and
+                    restored["selectedAclSddlExact"] is True and not restored["errors"] and
+                    restored["nativeFullPreimageAccepted"] is False and
+                    restored["productionBrokerAccepted"] is False,
+                    "R1049_SELECTED_NATIVE_RESTORE_RECEIPT")
+            self._verify_installed_prior_pair()
+            require(self._observe_owner_data() == self.owner_hashes,
+                    "R1049_OWNER_PREIMAGE_CHANGED_BY_NATIVE_REINSTALL")
+            self.selected_native_restore = True
         # Keep native old service quiescent while the ONE shared engine
         # restores both simulated code scopes; resume happens afterward.
         _stop_service()
-        require(_version() == "1.5.4" and
-                _sha(self.gui) == OLD_GUI_SHA and
-                _sha(self.service) == OLD_SVC_SHA,
+        require(_version() == self.old_version and
+                _sha(self.gui) == self.old_gui_sha and
+                _sha(self.service) == self.old_svc_sha,
                 "R982_NATIVE_OLD_BINARY_RESTORE_NOT_VERIFIED")
 
     def resume_restored(self, old_version: str | None, intent: dict) -> None:
-        require(old_version == "1.5.4" and self.old_setup_run,
+        require(old_version == self.old_version and self.old_setup_run,
                 "R982_NATIVE_PREIMAGE_NOT_REINSTATED")
         _start_service()
-        require(_version() == "1.5.4" and
-                _sha(self.gui) == OLD_GUI_SHA and
-                _sha(self.service) == OLD_SVC_SHA,
+        require(_version() == self.old_version and
+                _sha(self.gui) == self.old_gui_sha and
+                _sha(self.service) == self.old_svc_sha,
                 "R982_NATIVE_RESTORED_SERVICE_OR_BYTES_DRIFT")
+        if self.exact_forward:
+            self._verify_prior_managed()
+            require(self._observe_owner_data() == self.owner_hashes and
+                    self.selected_native_restore is True,
+                    "R1049_RESTORED_680_IMMUTABLE_BYTES")
         self.restored_receipt = json.dumps(
             {"schema": 1, "status": "restored",
              "intent_sha256": intent_sha256(intent)},
@@ -686,8 +928,14 @@ def main() -> int:
     report = qa / REPORT_NAME
     if report.exists() or report.is_symlink():
         raise EngineError("R982_RECOVERY_REPORT_REPLAY_REFUSED")
+    exact_forward = _exact_forward_mode()
     build = json.loads((Path(os.environ["RUNNER_TEMP"]) /
-                        "DIM_R846_NATIVE" / "BUILD_R846.json").read_text())
+                        ("DIM_FORWARD_ENGINE_NATIVE" if exact_forward else "DIM_R846_NATIVE") /
+                        ("BUILD_FORWARD.json" if exact_forward else "BUILD_R846.json")).read_text())
+    if exact_forward:
+        require(build["status"] == "PASS_PRIVATE_FORWARD_ENGINE_BUILD_ONLY" and
+                build["version"] == "1.5.8" and len(sys.argv) == 1,
+                "R1049_EXACT_FORWARD_BUILD_OR_MODE_INVALID")
     config_file = qa / "R982_RECOVERY_INPUTS.json"
     if config_file.is_symlink() or not config_file.is_file():
         raise EngineError("R982_RECOVERY_INPUTS_NOT_PINNED")
@@ -733,7 +981,8 @@ def main() -> int:
     adapter = RealInnoVmAdapter(
         qa, new_gui=cfg["new_gui"],
         new_service=cfg["new_service"],
-        failed_setup_sha=cfg["failed_setup_sha"])
+        failed_setup_sha=cfg["failed_setup_sha"],
+        forward_build=build if exact_forward else None)
     # Disposable code scopes are synthetic. The REAL native callbacks above
     # are used only by the already accepted R981 single-writer broker.
     fixture = UniversalInstallCrossPlatform(
@@ -745,15 +994,15 @@ def main() -> int:
     else:
         fixture.setUp()
     try:
-        fixture.cycle("1.5.4")
+        fixture.cycle(adapter.old_version)
         require(isinstance(fixture.core, UniversalFixtureInstaller),
                 "R982_SHARED_TRANSACTION_ENGINE_REQUIRED")
         fixture.adapter = adapter
         fixture.core.adapter = adapter
         fixture.adapter.check_code_restored = lambda old: set(fixture.state().values()) == {old}
-        plan, pb, pin, rb, intent, sources = fixture.broker_bound_install_inputs()
+        plan, pb, pin, rb, intent, sources = fixture.broker_bound_install_inputs(adapter.target_version)
         native_sha = hashlib.sha256(adapter.snapshot()).hexdigest()
-        intent = dict(intent, old="1.5.4", operation="upgrade",
+        intent = dict(intent, old=adapter.old_version, operation="upgrade",
                       preimage_sha256=native_sha)
         request = json.loads(rb)
         request["operation"] = "upgrade"
@@ -789,10 +1038,10 @@ def main() -> int:
                 after_failure is not None and
                 after_failure["installer_exit_code"] == 67 and
                 _service_state() == "RUNNING" and
-                _version() == "1.5.4" and
-                _sha(adapter.gui) == OLD_GUI_SHA and
-                _sha(adapter.service) == OLD_SVC_SHA and
-                set(fixture.state().values()) == {"1.5.4"} and
+                _version() == adapter.old_version and
+                _sha(adapter.gui) == adapter.old_gui_sha and
+                _sha(adapter.service) == adapter.old_svc_sha and
+                set(fixture.state().values()) == {adapter.old_version} and
                 not fixture.core.journal.exists() and
                 ledger.inspect_fixture()["used_ids"] == 1 and
                 ledger.inspect_fixture()["active_phase"] is None,
@@ -801,7 +1050,7 @@ def main() -> int:
             "schema": 1, "status": STATUS, "source": source,
             "real_product_failed_setup_exit": after_failure["installer_exit_code"],
             "after_failure": after_failure,
-            "old_restore_setup_sha256": OLD_SETUP_SHA,
+            "old_restore_setup_sha256": adapter.old_setup_sha,
             "r992_protected_recovery_media": media_mode == "true",
             "old_restored_version": _version(),
             "old_restored_gui_sha256": _sha(adapter.gui),
@@ -816,6 +1065,13 @@ def main() -> int:
             "powercut_accepted": False,
             "physical_host_tested": False,
         }
+        if exact_forward:
+            require(adapter.selected_native_restore is True,
+                    "R1049_SELECTED_NATIVE_RESTORE_MISSING")
+            data["r1049_exact_private_forward"] = True
+            data["r1049_selected_native_pair_restored"] = True
+            data["r1049_prior_receipt_sha256"] = adapter.baseline_receipt_pin
+            data["r1049_restored_immutable_files"] = 680
         if crash_mode == "true":
             data["r983_child_exit"] = 79
             data["r983_reopened_common_broker_recovered"] = True

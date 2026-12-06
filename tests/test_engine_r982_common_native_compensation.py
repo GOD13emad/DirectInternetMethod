@@ -304,6 +304,100 @@ if(Test-R993OwnedAction $copy $c $script $config){throw 'R993_NO_TRIGGER_ACCEPTE
         self.assertIn("native_broker_protected_recovery_media:", workflow)
         self.assertIn("R992_PROTECTED_RECOVERY_MEDIA:", workflow)
 
+    def test_r1049_forward_mode_is_pinned_and_reuses_coordinator(self):
+        from unittest.mock import patch
+        from tests import r982_windows_real_native_compensation_vm as vm
+        from installer_engine.engine import EngineError
+        import os
+        with patch.dict(os.environ, {"R1049_EXACT_PRIVATE_FORWARD": "true"}, clear=True):
+            self.assertTrue(vm._exact_forward_mode())
+            for key in ("R983_CRASH_RECOVERY", "R984_NATIVE_PREIMAGE",
+                        "R992_PROTECTED_RECOVERY_MEDIA", "R993_OS_SCHEDULED_RECOVERY",
+                        "R994_REGISTRAR_EXIT"):
+                with patch.dict(os.environ, {key: "true"}):
+                    with self.assertRaisesRegex(EngineError, "R1049_LEGACY_CRASH_MODES"):
+                        vm._exact_forward_mode()
+        with patch.dict(os.environ, {"R1049_EXACT_PRIVATE_FORWARD": "bad"}, clear=True):
+            with self.assertRaisesRegex(EngineError, "R1049_MODE_INVALID"):
+                vm._exact_forward_mode()
+        src=VM.read_text("utf-8")
+        ps=R980.read_text("utf-8-sig")
+        baseline=(ROOT/"tests/r1044_windows_exact_157_preimage_vm.ps1").read_text("utf-8-sig")
+        for marker in ("selected_native_preimage_sha256", "owner_data_sha256",
+                       "original_uninstaller_pair_sha256", "_remove_failed_forward_vm_install",
+                       "R1049_FAILED_TARGET_UNINSTALL_COMMAND_DRIFT", "R1049_FORWARD_RUNTIME_NOT_RETIRED",
+                       "-RestorePreparedBaseline", "R1049_SELECTED_NATIVE_RESTORE_RECEIPT",
+                       "R1049_RESTORED_680_IMMUTABLE_BYTES",
+                       "fixture.broker_bound_install_inputs(adapter.target_version)"):
+            self.assertIn(marker,src)
+        self.assertIn("-BaselineOnly -RetainOriginalNativePair",ps)
+        self.assertIn("R1049_COMMON_COMPENSATION_NATIVE_PREIMAGE_AND_PROVIDER",ps)
+        self.assertIn("R1049_JOURNAL_BOUND_BASELINE_RECEIPT",baseline)
+        self.assertIn("PASS_R1049_SELECTED_NATIVE_PAIR_RESTORED_VM_ONLY",baseline)
+        self.assertIn("native_broker_exact_private_forward:",CI.read_text("utf-8"))
+        self.assertNotIn("shutil.rmtree",src.split("def _remove_failed_forward_vm_install",1)[1].split("class RealInnoVmAdapter",1)[0])
+
+    def test_r1049_actual_synthetic_preimage_pair_and_owner_bytes_are_bound(self):
+        from unittest.mock import patch
+        from tests import r982_windows_real_native_compensation_vm as vm
+        from installer_engine.engine import EngineError
+        import json
+        import tempfile
+        with tempfile.TemporaryDirectory(prefix="dim-r1049-preimage-") as tmp:
+            root=Path(tmp)
+            app=root/"app"
+            app.mkdir()
+            (app/"app").mkdir()
+            priv=root/"priv"
+            (priv/"app").mkdir(parents=True)
+            a=object.__new__(vm.RealInnoVmAdapter)
+            a.exact_forward=True
+            a.gui=app/"app"/"gui.exe"
+            a.service=priv/"app"/"svc.exe"
+            a.baseline_receipt=root/"receipt.json"
+            a.old_setup_sha="A"*64
+            a.owner_files={"provider":app/"provider.json"}
+            escrow=root/"r1045-native-pair"
+            escrow.mkdir()
+            for p in (a.gui,a.service,a.baseline_receipt,app/"manifest.json",
+                      a.owner_files["provider"]):
+                p.write_bytes(p.name.encode())
+            a.baseline_receipt_pin=vm._sha(a.baseline_receipt)
+            a.prior_pair={}
+            for name in ("unins000.exe","unins000.dat"):
+                (escrow/name).write_bytes(name.encode())
+                (app/name).write_bytes(name.encode())
+                a.prior_pair[name]=vm._sha(escrow/name)
+            with patch.object(vm,"_version",return_value="1.5.7"), patch.object(
+                    vm,"PRIVATE_157_MANIFEST_SHA",vm._sha(app/"manifest.json")):
+                first=json.loads(a.snapshot())
+                self.assertEqual(first["original_uninstaller_pair_sha256"],a.prior_pair)
+                self.assertEqual(first["selected_native_preimage_sha256"],a.baseline_receipt_pin)
+                a.owner_files["provider"].write_bytes(b"changed")
+                self.assertNotEqual(json.loads(a.snapshot())["owner_data_sha256"],first["owner_data_sha256"])
+                (app/"unins000.dat").write_bytes(b"drift")
+                with self.assertRaisesRegex(EngineError,"R982_RECOVERY_ASSET_SHA_MISMATCH"):
+                    a.snapshot()
+                (app/"unins000.dat").write_bytes(b"unins000.dat")
+                (escrow/"unins000.dat").write_bytes(b"drift")
+                with self.assertRaisesRegex(EngineError,"R982_RECOVERY_ASSET_SHA_MISMATCH"):
+                    a.snapshot()
+
+    def test_r1049_common_fixture_target_version_is_not_hardcoded(self):
+        from tests.test_engine_universal_install import UniversalInstallCrossPlatform
+        import json
+        case=UniversalInstallCrossPlatform("test_policy_bound_request_survives_real_coordinator_journal")
+        case.setUp()
+        try:
+            plan,pb,pin,rb,intent,sources=case.broker_bound_install_inputs("1.5.8")
+            self.assertEqual(plan.version,"1.5.8")
+            self.assertEqual(json.loads(pb)["version"],"1.5.8")
+            self.assertEqual(json.loads(rb)["version"],"1.5.8")
+            self.assertEqual(intent["new"],"1.5.8")
+            self.assertEqual(set(sources),{"user","protected"})
+        finally:
+            case.doCleanups()
+
     def test_explicit_hosted_exact_source_dispatch_only(self):
         s=CI.read_text("utf-8")
         self.assertIn("native_broker_recovery_candidate_sha:",s)
