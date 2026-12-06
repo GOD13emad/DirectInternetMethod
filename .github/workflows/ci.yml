@@ -982,6 +982,7 @@ jobs:
       PYTHONDONTWRITEBYTECODE: '1'
     permissions:
       contents: read
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -1009,11 +1010,13 @@ jobs:
             ${{ runner.temp }}/DIM_FORWARD_ENGINE_NATIVE/BUILD_FORWARD.json
           if-no-files-found: error
           retention-days: 7
-      - name: Validate the exact built candidate native lifecycle
+      - name: Validate the exact built candidate native lifecycle from original private 1.5.7
         if: inputs.forward_engine_native
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          & pwsh -NoProfile -NonInteractive -File tests/r846_windows_native_rollback.ps1 -ForwardVersion 1.5.8
+          & pwsh -NoProfile -NonInteractive -File tests/r846_windows_native_rollback.ps1 -ForwardVersion 1.5.8 -ExactPrivateBaseline
           if($LASTEXITCODE -ne 0){throw 'FORWARD_ENGINE_NATIVE_LIFECYCLE_FAILED'}
       - name: Retain native lifecycle receipt
         if: always() && inputs.forward_engine_native

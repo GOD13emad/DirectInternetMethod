@@ -25,6 +25,7 @@ def correlate_existing_vm_receipt(
     native_transaction_id: str, installer_sha256: str,
     observed_baseline_service_sha256: str,
     expected_target_version: str = "1.5.7",
+    expected_baseline_version: str = "1.5.4",
 ) -> dict:
     require(os.name == "nt", "R972_NATIVE_WINDOWS_OS_REQUIRED")
     for value, label in (
@@ -35,6 +36,8 @@ def correlate_existing_vm_receipt(
         require(type(value) is str and len(value) == 64 and
                 all(c in "0123456789ABCDEF" for c in value),
                 "R972_" + label + "_UPPER_HEX64_REQUIRED")
+    require(version(expected_baseline_version) < version(expected_target_version),
+            "R1048_BASELINE_MUST_BE_STRICTLY_OLDER")
     source_bytes = manifest.read_bytes()
     require(hash_bytes(source_bytes) == manifest_pin.lower(),
             "R972_SOURCE_MANIFEST_SHA_DRIFT")
@@ -56,7 +59,7 @@ def correlate_existing_vm_receipt(
     intent = {
         "schema": 1, "request_id": native_transaction_id.lower(),
         "platform": "windows-x86_64", "operation": "upgrade",
-        "old": "1.5.4", "new": expected_target_version,
+        "old": expected_baseline_version, "new": expected_target_version,
         "preimage_sha256": observed_baseline_service_sha256.lower(),
         "scope_pins": pins,
     }
@@ -73,6 +76,7 @@ def correlate_existing_vm_receipt(
     return result | {
         "source_manifest_sha256": manifest_pin.lower(),
         "source_scopes": len(plan.scopes),
+        "observed_baseline_version": expected_baseline_version,
         "native_receipt_exact_handle_read": True,
         "native_preimage_complete": False,
         "os_authorized_common_broker": False,
@@ -86,11 +90,13 @@ def main() -> int:
                  "installer-sha", "baseline-service-sha"):
         p.add_argument("--" + name, required=True)
     p.add_argument("--target-version", default="1.5.7")
+    p.add_argument("--baseline-version", default="1.5.4")
     a = p.parse_args()
     try:
         out = correlate_existing_vm_receipt(
             Path(a.manifest), a.manifest_sha, Path(a.receipt),
-            a.transaction_id, a.installer_sha, a.baseline_service_sha, a.target_version)
+            a.transaction_id, a.installer_sha, a.baseline_service_sha,
+            a.target_version, a.baseline_version)
         print(json.dumps(out, sort_keys=True))
         return 0
     except (EngineError, OSError, ValueError, TypeError, KeyError) as exc:

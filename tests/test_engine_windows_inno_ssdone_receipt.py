@@ -178,6 +178,37 @@ class NativeInnoReceiptContract(unittest.TestCase):
             self.assertFalse(out["native_installation_accepted"])
             self.assertFalse(out["os_authorized_common_broker"])
 
+    @unittest.skipUnless(os.name == "nt", "real Windows file handles required")
+    def test_r1048_explicit_prior_version_changes_intent_and_refuses_nonupgrade(self):
+        import json
+        from tools.native_fixtures.windows.RunCommonInnoReceiptCorrelation import (
+            correlate_existing_vm_receipt,
+        )
+        source = json.loads((ROOT / "windows/manifest.json").read_text("utf-8-sig"))
+        source["version"] = "1.5.8"
+        raw = json.dumps(source).encode()
+        txn, asset, baseline = "A" * 64, "B" * 64, "C" * 64
+        with tempfile.TemporaryDirectory(prefix="dim-r1048-receipt-", dir=ROOT) as temp:
+            manifest = Path(temp) / "manifest.json"
+            manifest.write_bytes(raw)
+            receipt = Path(temp) / ("completion-" + txn + ".receipt")
+            receipt.write_bytes(("DIM-INNO-V1|" + txn + "|" + asset).encode())
+            args = (manifest, hashlib.sha256(raw).hexdigest(), receipt, txn, asset, baseline)
+            legacy = correlate_existing_vm_receipt(*args, expected_target_version="1.5.8")
+            actual = correlate_existing_vm_receipt(
+                *args, expected_target_version="1.5.8", expected_baseline_version="1.5.7")
+            self.assertEqual(actual["observed_baseline_version"], "1.5.7")
+            self.assertNotEqual(actual["intent_sha256"], legacy["intent_sha256"])
+            self.assertFalse(actual["native_installation_accepted"])
+            self.assertFalse(actual["os_authorized_common_broker"])
+            for old in ("1.5.8", "1.5.9"):
+                with self.assertRaisesRegex(Exception, "R1048_BASELINE_MUST_BE_STRICTLY_OLDER"):
+                    correlate_existing_vm_receipt(
+                        *args, expected_target_version="1.5.8", expected_baseline_version=old)
+            with self.assertRaisesRegex(Exception, "INVALID_VERSION"):
+                correlate_existing_vm_receipt(
+                    *args, expected_target_version="1.5.8", expected_baseline_version="invalid")
+
     def test_native_validator_requires_exact_payload_and_negative_cases(self):
         for term in ("DIM-INNO-V1|", "value.All(Uri.IsHexDigit)", "string.Equals(content, expected, StringComparison.Ordinal)",
                      "!Matches(good, other, sha)", "!Matches(good, txn, other)",

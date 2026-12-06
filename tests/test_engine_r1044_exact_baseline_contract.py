@@ -84,6 +84,29 @@ class ExactPrivate157Baseline(unittest.TestCase):
         self.assertLess(src.index("R1047_PRE_WRITE_ACL_EXACT"), src.index("$inStream.CopyTo($outStream)"))
         self.assertLess(src.index("R1047_ACL_SDDL_EXACT_"), src.index("R1045_RESTORED_UNINSTALLER_EXIT_AND_REGISTRATION"))
 
+    def test_r1048_forward_reuses_original_baseline_preparation(self):
+        src = SCRIPT.read_text(encoding="utf-8-sig")
+        vm = (ROOT / "tests/r846_windows_native_rollback.ps1").read_text(encoding="utf-8-sig")
+        workflow = CI.read_text(encoding="utf-8-sig")
+        self.assertIn("R1048_BASELINE_ONLY_REQUIRES_EXACT_FORWARD_SOURCE", src)
+        self.assertLess(src.index("EXACT_681_MANAGED_AND_674_PRIVILEGED_SHA"),
+                        src.index("PASS_R1048_EXACT_157_BASELINE_READY_VM_ONLY"))
+        self.assertLess(src.index("PASS_R1048_EXACT_157_BASELINE_READY_VM_ONLY"),
+                        src.index("EXACT_157_NATIVE_UNINSTALL"))
+        for marker in ("-BaselineOnly", "R1048_PINNED_BASELINE_RECEIPT",
+                       "R1048_ORIGINAL_SETUP_AND_MANIFEST_RECHECK",
+                       "'--baseline-version',$baselineVersion",
+                       "R1048_PRIOR_SETUP_RECHECK_BEFORE_REINSTALL",
+                       "R1048_RESTORED_680_IMMUTABLE_NATIVE_BYTES",
+                       "R1048_PROVIDER_PRESERVED_ON_REINSTALL"):
+            self.assertIn(marker, vm)
+        self.assertIn("R1048_EXACT_BASELINE_REQUIRES_REVIEWED_FORWARD_VM", vm)
+        self.assertIn("-ForwardVersion 1.5.8 -ExactPrivateBaseline", workflow)
+        self.assertLess(vm.index("R1048_PINNED_BASELINE_RECEIPT"),
+                        vm.index("R955_REAL_HANDOFF_EXIT_ZERO"))
+        self.assertLess(vm.index("ONE_UNINSTALLER_REMOVED_REGISTRY"),
+                        vm.index("R1048_PRIOR_SETUP_RECHECK_BEFORE_REINSTALL"))
+
     def test_dispatch_requires_exact_sha_and_uploads_receipt_not_binaries(self):
         workflow = CI.read_text(encoding="utf-8-sig")
         block = workflow.split("  windows-r1044-exact-original-v157-baseline:", 1)[1]

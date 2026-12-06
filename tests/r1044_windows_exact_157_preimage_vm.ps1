@@ -1,7 +1,7 @@
 # R1044 QA only: original private 1.5.7 Inno installed and reinstalled in
 # a disposable GitHub-hosted Windows VM; full native rollback is NOT accepted.
 [CmdletBinding()]
-param()
+param([switch]$BaselineOnly)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 $manifestSha='31891E3FD101D99EABB1D46330C47B85A792D903F12D968FB80DCF595235E6A4'
@@ -31,6 +31,9 @@ if((git -C $env:GITHUB_WORKSPACE rev-parse HEAD).Trim() -cne $env:GITHUB_SHA){
 $principal=[Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
 if(!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){
  throw 'R1044_DISPOSABLE_VM_ADMIN_REQUIRED'
+}
+if($BaselineOnly -and $env:R951_EXPECTED_SHA -cne $env:GITHUB_SHA){
+ throw 'R1048_BASELINE_ONLY_REQUIRES_EXACT_FORWARD_SOURCE'
 }
 $qa=Join-Path $env:RUNNER_TEMP 'DIM_R1044_EXACT_157'
 $reportPath=Join-Path $qa 'R1044_EXACT_157_VM_RESULT.json'
@@ -150,6 +153,18 @@ try{
  Need ($LASTEXITCODE -eq 0) 'EXACT_681_MANAGED_AND_674_PRIVILEGED_SHA'
  $before=Snapshot
  $report.firstUninstaller=$before.uninstaller
+ if($BaselineOnly){
+  # Leave the actual pinned old installation for the existing R846 lifecycle.
+  # No native compensation, publisher or production privilege is accepted.
+  $report['baselinePreparedOnly']=$true
+  $report['baselineVersion']='1.5.7'
+  $report['baselineSetupSha']=$setupSha
+  $report['baselineManifestSha']=$manifestSha
+  $report['baselineGuiSha']=$guiSha
+  $report['baselineServiceSha']=$serviceSha
+  $report.status='PASS_R1048_EXACT_157_BASELINE_READY_VM_ONLY'
+  return
+ }
  # Original VM-generated native log only. Never transfer physical owner data.
  $escrow=Join-Path $qa 'r1045-native-pair'
  New-Item -ItemType Directory -Path $escrow -ErrorAction Stop | Out-Null

@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([string]$ForwardVersion='')
+param([string]$ForwardVersion='', [switch]$ExactPrivateBaseline)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 $Root=$env:GITHUB_WORKSPACE
@@ -27,6 +27,11 @@ $Key='HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{B5388E8B-9AF3-4
 $PublicSha='FFB9A2AE19C2E89338EE12EE8DA133F5A16DBF4DCF961678C33D77D0C3843133'
 $PublicGui='BE9C78C0B5C007B4A46480D423079C219006B730D9589279AA466B0F14BCF00F'
 $PublicSvc='2AE7EA11A94BFA3187BC7CDF63A37CB5CD5B55C313C3966330FD280ECC9ECE41'
+$baselineVersion='1.5.4'
+$baselineSha=$PublicSha
+$baselineGui=$PublicGui
+$baselineSvc=$PublicSvc
+$baselineManifestSha=$null
 if($env:CI -ne 'true' -or $env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_REPOSITORY -cne 'GOD13emad/DirectInternetMethod'){throw 'R846_HOSTED_VM_ONLY'}
 # Preserve the original historical hosted route. The current universal
 # engine branch may use this same pipeline ONLY via an explicit exact-SHA
@@ -36,6 +41,10 @@ $reviewedCandidate=($env:GITHUB_REF -ceq 'refs/heads/feature/universal-install-e
 if((!$historical -and !$reviewedCandidate) -or (git -C $Root rev-parse HEAD).Trim() -cne $env:GITHUB_SHA){throw 'R846_BRANCH_HEAD_DRIFT'}
 $admin=[Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
 if(!$admin.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'R846_ADMIN_TOKEN_REQUIRED'}
+if($ExactPrivateBaseline -and (!$forward -or !$reviewedCandidate -or
+   [string]::IsNullOrWhiteSpace($env:GH_TOKEN))){
+ throw 'R1048_EXACT_BASELINE_REQUIRES_REVIEWED_FORWARD_VM'
+}
 if(!(Test-Path $Build) -or (Test-Path $Result) -or (Test-Path $Old)){throw 'R846_UNSAFE_REPLAY_OR_MISSING_BUILD'}
 $build=Get-Content $Build -Raw |ConvertFrom-Json
 $expectedStatus=if($forward){'PASS_PRIVATE_FORWARD_ENGINE_BUILD_ONLY'}else{'PASS_ISOLATED_HOSTED_V157_BUILD'}
@@ -58,7 +67,7 @@ if((Get-FileHash $New -Algorithm SHA256).Hash -cne $build.installerSha){throw 'R
 $report=[ordered]@{schema=1;revision='R846';status='FAIL_UNPROVEN';source=$env:GITHUB_SHA;
  runner='github-hosted-windows-2025';privateInstallerSha=$build.installerSha;
  publishedStableSha=$PublicSha;noReboot=$true;noPhysicalMachines=$true;
- checks=@();errors=@();targetVersion=$targetVersion;productionBrokerAccepted=$false}
+ checks=@();errors=@();targetVersion=$targetVersion;baselineVersion=$baselineVersion;productionBrokerAccepted=$false}
 function Require([bool]$ok,[string]$name) {
  if(!$ok){throw ('R846_FAIL_CLOSED_'+$name)}
  $report.checks+=($name+':PASS')
@@ -107,11 +116,47 @@ try {
  Require (!(Test-Path $Key) -and !(Test-Path $App) -and !(Test-Path $Priv)) 'CLEAN_DISPOSABLE_VM'
  $before=Network
  $report.networkBefore=$before
- Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/GOD13emad/DirectInternetMethod/releases/download/v1.5.4/DirectInternetMethod_1.5.4_Windows_Setup.exe' -OutFile $Old -MaximumRedirection 5 -TimeoutSec 180
- Require ((Get-Item $Old).Length -eq 154270907 -and (FileSha $Old) -ceq $PublicSha) 'OFFICIAL_STABLE_SHA_PIN'
- Install $Old 'STABLE_FRESH'
- [void](Registered '1.5.4')
- Require ((FileSha $Gui) -ceq $PublicGui -and (FileSha $Svc) -ceq $PublicSvc) 'OFFICIAL_STABLE_GUI_AND_SERVICE'
+ if($ExactPrivateBaseline){
+  # Reuse R1047's existing exact historic artifact resolver, host guards,
+  # pinned installer and actual native attestation; do not rebuild old media.
+  $env:R1044_EXPECTED_SHA=$env:GITHUB_SHA
+  try{
+   & pwsh -NoProfile -NonInteractive -File (Join-Path $Root 'tests/r1044_windows_exact_157_preimage_vm.ps1') -BaselineOnly
+   Require ($LASTEXITCODE -eq 0) 'R1048_BASELINE_PREPARE_EXIT'
+  }finally{
+   [Environment]::SetEnvironmentVariable('GH_TOKEN',$null,'Process')
+   [Environment]::SetEnvironmentVariable('R1044_EXPECTED_SHA',$null,'Process')
+  }
+  $baselineDir=Join-Path $env:RUNNER_TEMP 'DIM_R1044_EXACT_157'
+  $receiptPath=Join-Path $baselineDir 'R1044_EXACT_157_VM_RESULT.json'
+  $baseline=Get-Content -LiteralPath $receiptPath -Raw|ConvertFrom-Json
+  Require ($baseline.source -ceq $env:GITHUB_SHA -and
+    $baseline.status -ceq 'PASS_R1048_EXACT_157_BASELINE_READY_VM_ONLY' -and
+    $baseline.baselinePreparedOnly -eq $true -and $baseline.baselineVersion -ceq '1.5.7' -and
+    $baseline.artifactId -eq 15677791339 -and @($baseline.errors).Count -eq 0 -and
+    !$baseline.nativeFullPreimageAccepted -and !$baseline.productionBrokerAccepted -and
+    !$baseline.publisherAuthenticated) 'R1048_PINNED_BASELINE_RECEIPT'
+  $baselineVersion=$baseline.baselineVersion
+  $baselineSha=$baseline.baselineSetupSha
+  $baselineGui=$baseline.baselineGuiSha
+  $baselineSvc=$baseline.baselineServiceSha
+  $baselineManifestSha=$baseline.baselineManifestSha
+  $Old=Join-Path $baselineDir 'DirectInternetMethod_1.5.7_Windows_Setup.exe'
+  Require ((Get-Item -LiteralPath $Old).Length -eq 154317211 -and
+    (FileSha $Old) -ceq $baselineSha -and
+    (FileSha (Join-Path $App 'manifest.json')) -ceq $baselineManifestSha) 'R1048_ORIGINAL_SETUP_AND_MANIFEST_RECHECK'
+  $report['exactPrivateBaseline']=[ordered]@{source=$baseline.originalSource;artifactId=$baseline.artifactId;
+    installerSha=$baselineSha;manifestSha=$baselineManifestSha;receiptSha=(FileSha $receiptPath);
+    publisherAuthenticated=$false;productionBrokerAccepted=$false}
+ }else{
+  Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/GOD13emad/DirectInternetMethod/releases/download/v1.5.4/DirectInternetMethod_1.5.4_Windows_Setup.exe' -OutFile $Old -MaximumRedirection 5 -TimeoutSec 180
+  Require ((Get-Item $Old).Length -eq 154270907 -and (FileSha $Old) -ceq $PublicSha) 'OFFICIAL_STABLE_SHA_PIN'
+  Install $Old 'STABLE_FRESH'
+ }
+ $report.baselineVersion=$baselineVersion
+ Require ([version]$baselineVersion -lt [version]$targetVersion) 'R1048_BASELINE_STRICTLY_OLDER'
+ [void](Registered $baselineVersion)
+ Require ((FileSha $Gui) -ceq $baselineGui -and (FileSha $Svc) -ceq $baselineSvc) 'OFFICIAL_STABLE_GUI_AND_SERVICE'
  New-Item -ItemType Directory -Path (Split-Path $Config -Parent) -Force|Out-Null
  Require (!(Test-Path $Config)) 'NO_PREEXISTING_PRIVATE_CONFIG'
  [IO.File]::WriteAllText($Config,'R846_PRIVATE_CUSTOM_SITE_SENTINEL')
@@ -141,8 +186,8 @@ try {
   $p=Start-Process -FilePath $stage -ArgumentList $args -Wait -PassThru -NoNewWindow
   Require ($p.ExitCode -ne 0 -and (Test-Path -LiteralPath $log)) 'R954_INVALID_PIN_EXIT_NONZERO'
   Require ((Get-Content -LiteralPath $log -Raw).Contains('DIM_UPDATE_SOURCE_SHA_MISMATCH_BEFORE_INSTALL')) 'R954_EARLY_HASH_REJECTION_LOG'
-  [void](Registered '1.5.4')
-  Require ((FileSha $Gui) -ceq $PublicGui -and (FileSha $Svc) -ceq $PublicSvc -and (Get-Service -Name 'DirectInternetMethodSvc').Status -eq $serviceBefore) 'R954_BASELINE_CODE_AND_SERVICE_UNCHANGED'
+  [void](Registered $baselineVersion)
+  Require ((FileSha $Gui) -ceq $baselineGui -and (FileSha $Svc) -ceq $baselineSvc -and (Get-Service -Name 'DirectInternetMethodSvc').Status -eq $serviceBefore) 'R954_BASELINE_CODE_AND_SERVICE_UNCHANGED'
   Require ((FileSha $Config) -ceq $configSha -and (FileSha $Provider) -ceq $providerSha -and (FileSha $Evidence) -ceq $evidenceSha) 'R954_OWNER_DATA_UNCHANGED'
   Require (@(Get-ChildItem -LiteralPath $updateDir -Filter 'completion-*.receipt' -File).Count -eq 0) 'R954_NO_COMPLETION_RECEIPT'
   Require ((FileSha $stage) -ceq $build.installerSha -and ((Get-Item -LiteralPath $stage).Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0) 'R954_TEST_STAGE_STILL_OWNED'
@@ -191,13 +236,14 @@ try {
        '--manifest',(Join-Path $Root 'windows/manifest.json'),
        '--manifest-sha',$build.manifestSha,'--receipt',$receipt,
        '--transaction-id',$txn,'--installer-sha',$build.installerSha,
-       '--baseline-service-sha',$PublicSvc,'--target-version',$targetVersion)
+       '--baseline-service-sha',$baselineSvc,'--target-version',$targetVersion,'--baseline-version',$baselineVersion)
    $correlation= & python @correlationArgs
    Require ($LASTEXITCODE -eq 0) 'R972_COMMON_INNO_RECEIPT_CORRELATION_EXIT'
    $bridge=$correlation | ConvertFrom-Json
    Require ($bridge.status -ceq 'R972_REAL_INNO_RECEIPT_CORRELATION_READONLY_PASS' -and
             $bridge.native_receipt_exact_handle_read -and
             $bridge.source_scopes -eq 2 -and
+            $bridge.observed_baseline_version -ceq $baselineVersion -and
             !$bridge.native_preimage_complete -and
             !$bridge.native_installation_accepted -and
             !$bridge.os_authorized_common_broker) 'R972_NO_FALSE_BROKER_AUTHORIZATION'
@@ -555,9 +601,25 @@ try {
   Require (!(Test-Path -LiteralPath $planDir) -or @(Get-ChildItem -LiteralPath $planDir -Force -Recurse -File).Count -eq 0) 'R1010_PLAN_UNINSTALLED_NO_DUPLICATE'
  }
  Require ((FileSha $Config) -ceq $configSha -and (FileSha $Evidence) -ceq $evidenceSha) 'UNKNOWN_USER_DATA_SURVIVED_UNINSTALL'
+ Require ((FileSha $Old) -ceq $baselineSha) 'R1048_PRIOR_SETUP_RECHECK_BEFORE_REINSTALL'
  Install $Old 'STABLE_ROLLBACK_REINSTALL'
- [void](Registered '1.5.4')
- Require ((FileSha $Gui) -ceq $PublicGui -and (FileSha $Svc) -ceq $PublicSvc) 'ORIGINAL_STABLE_BINARY_HASHES_RESTORED'
+ [void](Registered $baselineVersion)
+ Require ((FileSha $Gui) -ceq $baselineGui -and (FileSha $Svc) -ceq $baselineSvc) 'ORIGINAL_STABLE_BINARY_HASHES_RESTORED'
+ if($ExactPrivateBaseline){
+  # Reuse the common engine's immutable observation and separately check
+  # the owner-mutable provider. This is not exact Inno log restoration.
+  $priorNative=& python -B -c 'import json,sys; from installer_engine.native_readiness import windows_flat_native_postflight; print(json.dumps(windows_flat_native_postflight(*sys.argv[1:])))' (Join-Path $App 'manifest.json') $baselineManifestSha $App $Priv
+  Require ($LASTEXITCODE -eq 0) 'R1048_RESTORED_BASELINE_COMMON_READONLY_EXIT'
+  $prior=$priorNative|ConvertFrom-Json
+  Require ($prior.version -ceq $baselineVersion -and
+    $prior.manifest_sha256 -ceq $baselineManifestSha.ToLowerInvariant() -and
+    $prior.verified_immutable_files.privileged -eq 674 -and
+    $prior.verified_immutable_files.user -eq 6 -and
+    @($prior.mutable_owner_members_not_hashed_to_source).Count -eq 1 -and
+    !$prior.native_installation_accepted -and !$prior.publisher_authenticated) 'R1048_RESTORED_680_IMMUTABLE_NATIVE_BYTES'
+  Require ((FileSha $Provider) -ceq $providerSha) 'R1048_PROVIDER_PRESERVED_ON_REINSTALL'
+  $report['exactPrivateBaselineRestoredReadOnly']=$prior
+ }
  Require ((FileSha $Config) -ceq $configSha -and (FileSha $Evidence) -ceq $evidenceSha) 'PRIVATE_CONFIG_PRESERVED_ROLLBACK'
  $after=Network;$report.networkAfter=$after
  Require ($before.defaultRoutes -ceq $after.defaultRoutes -and $before.dns -ceq $after.dns) 'NETWORK_BASELINE_EXACT'
