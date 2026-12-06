@@ -48,7 +48,9 @@ $report=[ordered]@{
  artifactId=$artId;status='NOT_TESTED';vmOnly=$true
  publisherAuthenticated=$false;productionBrokerAccepted=$false
  nativeFullPreimageAccepted=$false;powercutAccepted=$false;rebootAccepted=$false
- metadataDifferences=@();checks=@();errors=@()
+ metadataDifferences=@();originalUninstallerByteRestored=$false
+ selectedNativeSnapshotRestored=$false;restoredUninstallerExecuted=$false
+ checks=@();errors=@()
 }
 function Need([bool]$ok,[string]$name){
  if(!$ok){throw ('R1044_FAIL_CLOSED_'+$name)}
@@ -94,7 +96,7 @@ function Snapshot {
  $acls=[ordered]@{}
  $paths=[ordered]@{
   app=$app;privileged=$priv;gui=$gui;service=$svcExe
-  uninstaller=$exes[0].FullName;uninstallKey=$reg
+  uninstaller=$exes[0].FullName;uninstallLog=$datas[0].FullName;uninstallKey=$reg
   serviceKey='HKLM:\SYSTEM\CurrentControlSet\Services\DirectInternetMethodSvc'
  }
  foreach($k in $paths.Keys){
@@ -112,7 +114,7 @@ function Snapshot {
   }
   registry=$registry;acls=$acls
   uninstaller=[ordered]@{
-   name=$exes[0].Name;exeSha=(Hash $exes[0].FullName)
+   name=$exes[0].Name;datName=$datas[0].Name;exeSha=(Hash $exes[0].FullName)
    datSha=(Hash $datas[0].FullName)
    exeBytes=$exes[0].Length;datBytes=$datas[0].Length
   }
@@ -133,6 +135,7 @@ try{
        [long]$meta.size_in_bytes -eq 153849549) 'EXACT_ORIGINAL_SOURCE_ARTIFACT_PIN'
  & gh run download $originalRun --repo GOD13emad/DirectInternetMethod --name $artifactName --dir $qa
  Need ($LASTEXITCODE -eq 0) 'PINNED_ARTIFACT_RETRIEVED'
+ [Environment]::SetEnvironmentVariable('GH_TOKEN',$null,'Process')
  $found=@(Get-ChildItem -LiteralPath $qa -File -Force)
  Need ($found.Count -eq 1 -and $found[0].Name -ceq [IO.Path]::GetFileName($setup) -and
        $found[0].Length -eq 154317211 -and (Hash $setup) -ceq $setupSha) 'EXACT_PRIVATE_SETUP_HASH'
@@ -146,6 +149,41 @@ try{
  Need ($LASTEXITCODE -eq 0) 'EXACT_681_MANAGED_AND_674_PRIVILEGED_SHA'
  $before=Snapshot
  $report.firstUninstaller=$before.uninstaller
+ # Original VM-generated native log only. Never transfer physical owner data.
+ $escrow=Join-Path $qa 'r1045-native-pair'
+ New-Item -ItemType Directory -Path $escrow -ErrorAction Stop | Out-Null
+ $escrowAcl=Get-Acl -LiteralPath $escrow
+ $escrowAcl.SetAccessRuleProtection($true,$false)
+ foreach($sidText in @('S-1-5-18','S-1-5-32-544')){
+  $sid=[Security.Principal.SecurityIdentifier]::new($sidText)
+  $rule=[Security.AccessControl.FileSystemAccessRule]::new(
+   $sid,[Security.AccessControl.FileSystemRights]::FullControl,
+   ([Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [Security.AccessControl.InheritanceFlags]::ObjectInherit),
+   [Security.AccessControl.PropagationFlags]::None,[Security.AccessControl.AccessControlType]::Allow)
+  $escrowAcl.AddAccessRule($rule)
+ }
+ Set-Acl -LiteralPath $escrow -AclObject $escrowAcl
+ $readAcl=Get-Acl -LiteralPath $escrow
+ Need ($readAcl.AreAccessRulesProtected -and @($readAcl.Access).Count -eq 2) 'R1045_VM_ESCROW_ACL'
+ foreach($ace in $readAcl.Access){
+  Need ($ace.AccessControlType -eq 'Allow' -and
+   $ace.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value -in @('S-1-5-18','S-1-5-32-544')) 'R1045_VM_ESCROW_ONLY_ADMIN_SYSTEM'
+ }
+ $originalHashes=[ordered]@{}
+ $originalHashes[$before.uninstaller.name]=$before.uninstaller.exeSha
+ $originalHashes[$before.uninstaller.datName]=$before.uninstaller.datSha
+ foreach($name in $originalHashes.Keys){
+  Need ($name -cmatch '^unins[0-9]{3}[.](exe|dat)$') 'R1045_INNO_BASENAME_PINNED'
+  $src=Join-Path $app $name
+  $dst=Join-Path $escrow $name
+  Need (!(Test-Path -LiteralPath $dst) -and (Hash $src) -ceq $originalHashes[$name]) 'R1045_ORIGINAL_BYTE_PIN'
+  $inputStream=[IO.File]::Open($src,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+  try{
+   $outputStream=[IO.File]::Open($dst,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+   try{$inputStream.CopyTo($outputStream);$outputStream.Flush($true)}finally{$outputStream.Dispose()}
+  }finally{$inputStream.Dispose()}
+  Need ((Hash $dst) -ceq $originalHashes[$name] -and (Hash $src) -ceq $originalHashes[$name]) 'R1045_ORIGINAL_PAIR_CUSTODY'
+ }
  New-Item -ItemType Directory -Path (Split-Path -Parent $userEvidence) -Force | Out-Null
  New-Item -ItemType Directory -Path (Split-Path -Parent $ownerData) -Force | Out-Null
  [IO.File]::WriteAllText($userEvidence,'R1044_USER_UNKNOWN_KEEP')
@@ -170,6 +208,49 @@ try{
  }
  $report.metadataDifferences=@($d)
  $report.secondUninstaller=$after.uninstaller
+ Need ($before.uninstaller.name -ceq $after.uninstaller.name -and
+       $before.uninstaller.datName -ceq $after.uninstaller.datName -and
+       $before.uninstallExe -ceq $after.uninstallExe) 'R1045_SAME_REGISTERED_PAIR_REQUIRED'
+ foreach($name in $originalHashes.Keys){
+  $src=Join-Path $escrow $name
+  $dst=Join-Path $app $name
+  Need ((Hash $src) -ceq $originalHashes[$name]) 'R1045_ESCROW_RECHECK_BEFORE_RESTORE'
+  $item=Get-Item -LiteralPath $dst -Force
+  Need (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0) 'R1045_RESTORE_DEST_NOT_REPARSE'
+  if((Hash $dst) -cne $originalHashes[$name]){
+   $stage=Join-Path $app ($name+'.r1045-stage')
+   $backup=Join-Path $app ($name+'.r1045-generated')
+   Need (!(Test-Path -LiteralPath $stage) -and !(Test-Path -LiteralPath $backup)) 'R1045_RESTORE_NO_OVERWRITE_STAGING'
+   $inStream=[IO.File]::Open($src,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+   try{
+    $outStream=[IO.File]::Open($stage,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+    try{$inStream.CopyTo($outStream);$outStream.Flush($true)}finally{$outStream.Dispose()}
+   }finally{$inStream.Dispose()}
+   Need ((Hash $stage) -ceq $originalHashes[$name]) 'R1045_RESTORE_STAGED_SHA'
+   [IO.File]::Replace($stage,$dst,$backup)
+   Need ((Hash $dst) -ceq $originalHashes[$name] -and !(Test-Path -LiteralPath $stage)) 'R1045_REPLACED_LOG_SHA'
+   Remove-Item -LiteralPath $backup -Force
+  }
+  Need ((Hash $dst) -ceq $originalHashes[$name]) 'R1045_RESTORED_ORIGINAL_BYTE_PIN'
+ }
+ $report.originalUninstallerByteRestored=$true
+ $recovered=Snapshot
+ foreach($field in @('scm','registry','acls','uninstaller')){
+  Need (($before[$field]|ConvertTo-Json -Compress -Depth 10) -ceq
+        ($recovered[$field]|ConvertTo-Json -Compress -Depth 10)) ('R1045_SELECTED_PREIMAGE_EQUAL_'+$field)
+ }
+ $report.selectedNativeSnapshotRestored=$true
+ & pwsh @verifyArgs
+ Need ($LASTEXITCODE -eq 0) 'R1045_RESTORED_MANAGED_SHA_AFTER_LOG'
+ Need ((Hash $userEvidence) -ceq $userSha -and (Hash $ownerData) -ceq $ownerSha) 'R1045_OWNER_DATA_PRESERVED'
+ $restoredUninstall=Start-Process -FilePath $recovered.uninstallExe -ArgumentList @(
+   '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART') -PassThru -Wait -NoNewWindow
+ Need ($restoredUninstall.ExitCode -eq 0 -and !(Test-Path -LiteralPath $reg)) 'R1045_RESTORED_UNINSTALLER_EXIT_AND_REGISTRATION'
+ Need ((Hash $userEvidence) -ceq $userSha -and (Hash $ownerData) -ceq $ownerSha) 'R1045_RESTORED_UNINSTALLER_PRESERVED_UNKNOWN_DATA'
+ $report.restoredUninstallerExecuted=$true
+ foreach($name in $originalHashes.Keys){Remove-Item -LiteralPath (Join-Path $escrow $name) -Force}
+ Remove-Item -LiteralPath $escrow -Force
+ Need (!(Test-Path -LiteralPath $escrow)) 'R1045_VM_ESCROW_REMOVED'
  $report.nativeFullPreimageAccepted=$false
  $report.status='PASS_EXACT_BUILD_REINSTALL_VM_ONLY_NOT_COMPLETE_NATIVE_RESTORE'
 }catch{

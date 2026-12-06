@@ -50,6 +50,22 @@ class ExactPrivate157Baseline(unittest.TestCase):
         self.assertLess(src.index("EXACT_157_NATIVE_UNINSTALL"),
                         src.index("REINSTALL_SAME_PINNED_ORIGINAL_SETUP"))
 
+    def test_r1045_original_log_restore_precedes_use(self):
+        src = SCRIPT.read_text(encoding="utf-8-sig")
+        for marker in (
+            "R1045_ORIGINAL_PAIR_CUSTODY", "R1045_SAME_REGISTERED_PAIR_REQUIRED",
+            "R1045_VM_ESCROW_ONLY_ADMIN_SYSTEM", "R1045_ESCROW_RECHECK_BEFORE_RESTORE",
+            "R1045_RESTORE_STAGED_SHA", "[IO.File]::Replace($stage,$dst,$backup)",
+            "R1045_SELECTED_PREIMAGE_EQUAL_", "R1045_RESTORED_UNINSTALLER_EXIT_AND_REGISTRATION",
+            "R1045_RESTORED_UNINSTALLER_PRESERVED_UNKNOWN_DATA", "R1045_VM_ESCROW_REMOVED",
+            "nativeFullPreimageAccepted=$false",
+        ):
+            self.assertIn(marker, src)
+        self.assertLess(src.index("R1045_ORIGINAL_PAIR_CUSTODY"), src.index("EXACT_157_NATIVE_UNINSTALL"))
+        self.assertLess(src.index("R1045_RESTORE_STAGED_SHA"), src.index("[IO.File]::Replace($stage,$dst,$backup)"))
+        self.assertLess(src.index("R1045_SELECTED_PREIMAGE_EQUAL_"), src.index("R1045_RESTORED_UNINSTALLER_EXIT_AND_REGISTRATION"))
+        self.assertLess(src.index("SetEnvironmentVariable('GH_TOKEN',$null,'Process')"), src.index("EXACT_ORIGINAL_157_NATIVE_INSTALL"))
+
     def test_dispatch_requires_exact_sha_and_uploads_receipt_not_binaries(self):
         workflow = CI.read_text(encoding="utf-8-sig")
         block = workflow.split("  windows-r1044-exact-original-v157-baseline:", 1)[1]
