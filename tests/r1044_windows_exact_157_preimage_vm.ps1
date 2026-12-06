@@ -50,6 +50,7 @@ $report=[ordered]@{
  nativeFullPreimageAccepted=$false;powercutAccepted=$false;rebootAccepted=$false
  metadataDifferences=@();originalUninstallerByteRestored=$false
  selectedNativeSnapshotRestored=$false;restoredUninstallerExecuted=$false
+ selectedAclSddlExact=$false;selectedAclEntriesPreserved=$false;aclControlFlagDifferences=@()
  checks=@();errors=@()
 }
 function Need([bool]$ok,[string]$name){
@@ -61,6 +62,34 @@ function RunSetup([string]$p){
  $proc=Start-Process -FilePath $p -ArgumentList @('/VERYSILENT',
   '/SUPPRESSMSGBOXES','/NORESTART','/NORESTARTAPPLICATIONS','/CLOSEAPPLICATIONS','/SP-') -PassThru -Wait -NoNewWindow
  return [int]$proc.ExitCode
+}
+# Compare only the observed owner/group and raw ACL data. The sole admitted
+# representation delta is Windows setting DACL_AUTO_INHERITED (0x0400) on
+# an individually replaced Inno file whose pre-replace SDDL was exact.
+# This is NOT a byte-exact descriptor or full SACL/native rollback assertion.
+function RawAclBytes($acl){
+ if($null -eq $acl){return 'NULL'}
+ $bytes=[byte[]]::new($acl.BinaryLength)
+ $acl.GetBinaryForm($bytes,0)
+ return [Convert]::ToBase64String($bytes)
+}
+function ClassifyObservedAcl([string]$prior,[string]$current,[bool]$replaced){
+ if($prior -ceq $current){return 'EXACT'}
+ if(!$replaced){return 'REJECT'}
+ try{
+  $a=[Security.AccessControl.RawSecurityDescriptor]::new($prior)
+  $b=[Security.AccessControl.RawSecurityDescriptor]::new($current)
+  $flag=[int][Security.AccessControl.ControlFlags]::DiscretionaryAclAutoInherited
+  $oldFlags=[int]$a.ControlFlags
+  $newFlags=[int]$b.ControlFlags
+  if(($oldFlags -band $flag) -ne 0 -or $newFlags -ne ($oldFlags -bor $flag)){return 'REJECT'}
+  if($null -eq $a.DiscretionaryAcl -or $null -eq $b.DiscretionaryAcl){return 'REJECT'}
+  if([string]$a.Owner -cne [string]$b.Owner -or [string]$a.Group -cne [string]$b.Group -or
+     $a.ResourceManagerControl -ne $b.ResourceManagerControl -or
+     (RawAclBytes $a.DiscretionaryAcl) -cne (RawAclBytes $b.DiscretionaryAcl) -or
+     (RawAclBytes $a.SystemAcl) -cne (RawAclBytes $b.SystemAcl)){return 'REJECT'}
+  return 'DACL_AUTO_INHERITED_ADDED_ONLY'
+ }catch{return 'REJECT'}
 }
 function Snapshot {
  Need (Test-Path -LiteralPath $reg) 'HKLM_INSTALL_REGISTRATION'
@@ -208,6 +237,7 @@ try{
  }
  $report.metadataDifferences=@($d)
  $report.secondUninstaller=$after.uninstaller
+ $replacedAclKeys=@()
  Need ($before.uninstaller.name -ceq $after.uninstaller.name -and
        $before.uninstaller.datName -ceq $after.uninstaller.datName -and
        $before.uninstallExe -ceq $after.uninstallExe) 'R1045_SAME_REGISTERED_PAIR_REQUIRED'
@@ -227,7 +257,11 @@ try{
     try{$inStream.CopyTo($outStream);$outStream.Flush($true)}finally{$outStream.Dispose()}
    }finally{$inStream.Dispose()}
    Need ((Hash $stage) -ceq $originalHashes[$name]) 'R1045_RESTORE_STAGED_SHA'
+   $aclKey=if($name -ceq $before.uninstaller.datName){'uninstallLog'}else{'uninstaller'}
+   Need ($before.acls[$aclKey] -ceq $after.acls[$aclKey] -and
+         (Get-Acl -LiteralPath $dst).Sddl -ceq $before.acls[$aclKey]) 'R1046_PRE_REPLACE_ACL_EXACT'
    [IO.File]::Replace($stage,$dst,$backup)
+   $replacedAclKeys+=$aclKey
    Need ((Hash $dst) -ceq $originalHashes[$name] -and !(Test-Path -LiteralPath $stage)) 'R1045_REPLACED_LOG_SHA'
    Remove-Item -LiteralPath $backup -Force
   }
@@ -235,11 +269,23 @@ try{
  }
  $report.originalUninstallerByteRestored=$true
  $recovered=Snapshot
- foreach($field in @('scm','registry','acls','uninstaller')){
+ foreach($field in @('scm','registry','uninstaller')){
   Need (($before[$field]|ConvertTo-Json -Compress -Depth 10) -ceq
         ($recovered[$field]|ConvertTo-Json -Compress -Depth 10)) ('R1045_SELECTED_PREIMAGE_EQUAL_'+$field)
  }
- $report.selectedNativeSnapshotRestored=$true
+ Need (($before.acls.Keys -join ',') -ceq ($recovered.acls.Keys -join ',')) 'R1046_ACL_SCOPE_KEYS_EQUAL'
+ foreach($key in $before.acls.Keys){
+  $classification=ClassifyObservedAcl $before.acls[$key] $recovered.acls[$key] ($key -cin $replacedAclKeys)
+  if($classification -cne 'EXACT'){
+   $report.aclControlFlagDifferences+=@([ordered]@{
+    member=$key;classification=$classification;priorSddl=$before.acls[$key];currentSddl=$recovered.acls[$key]
+   })
+  }
+  Need ($classification -cin @('EXACT','DACL_AUTO_INHERITED_ADDED_ONLY')) ('R1046_ACL_OBSERVED_ENTRIES_EQUAL_'+$key)
+ }
+ $report.selectedAclEntriesPreserved=$true
+ $report.selectedAclSddlExact=(@($report.aclControlFlagDifferences).Count -eq 0)
+ $report.selectedNativeSnapshotRestored=$report.selectedAclSddlExact
  & pwsh @verifyArgs
  Need ($LASTEXITCODE -eq 0) 'R1045_RESTORED_MANAGED_SHA_AFTER_LOG'
  Need ((Hash $userEvidence) -ceq $userSha -and (Hash $ownerData) -ceq $ownerSha) 'R1045_OWNER_DATA_PRESERVED'

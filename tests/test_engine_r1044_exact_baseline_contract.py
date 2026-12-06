@@ -66,6 +66,22 @@ class ExactPrivate157Baseline(unittest.TestCase):
         self.assertLess(src.index("R1045_SELECTED_PREIMAGE_EQUAL_"), src.index("R1045_RESTORED_UNINSTALLER_EXIT_AND_REGISTRATION"))
         self.assertLess(src.index("SetEnvironmentVariable('GH_TOKEN',$null,'Process')"), src.index("EXACT_ORIGINAL_157_NATIVE_INSTALL"))
 
+    def test_r1046_acl_delta_not_global_exception(self):
+        src = SCRIPT.read_text(encoding="utf-8-sig")
+        for marker in (
+            "ClassifyObservedAcl", "DiscretionaryAclAutoInherited",
+            "RawAclBytes $a.DiscretionaryAcl", "RawAclBytes $a.SystemAcl",
+            "R1046_PRE_REPLACE_ACL_EXACT", "$key -cin $replacedAclKeys",
+            "R1046_ACL_OBSERVED_ENTRIES_EQUAL_", "aclControlFlagDifferences",
+            "$report.selectedNativeSnapshotRestored=$report.selectedAclSddlExact",
+            "nativeFullPreimageAccepted=$false",
+        ):
+            self.assertIn(marker, src)
+        self.assertIn("if(!$replaced){return 'REJECT'}", src)
+        self.assertIn("$newFlags -ne ($oldFlags -bor $flag)", src)
+        self.assertLess(src.index("R1046_PRE_REPLACE_ACL_EXACT"), src.index("[IO.File]::Replace($stage,$dst,$backup)"))
+        self.assertLess(src.index("R1046_ACL_OBSERVED_ENTRIES_EQUAL_"), src.index("R1045_RESTORED_UNINSTALLER_EXIT_AND_REGISTRATION"))
+
     def test_dispatch_requires_exact_sha_and_uploads_receipt_not_binaries(self):
         workflow = CI.read_text(encoding="utf-8-sig")
         block = workflow.split("  windows-r1044-exact-original-v157-baseline:", 1)[1]
