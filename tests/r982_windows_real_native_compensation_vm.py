@@ -152,10 +152,13 @@ def _exact_forward_mode() -> bool:
     require(mode in ("true", "false", ""), "R1049_MODE_INVALID")
     if mode == "true":
         require(all(os.environ.get(key, "false") in ("false", "") for key in
-                    ("R984_NATIVE_PREIMAGE",
-                     "R992_PROTECTED_RECOVERY_MEDIA", "R993_OS_SCHEDULED_RECOVERY",
+                    ("R984_NATIVE_PREIMAGE", "R993_OS_SCHEDULED_RECOVERY",
                      "R994_REGISTRAR_EXIT")),
                 "R1049_LEGACY_CRASH_MODES_NOT_YET_SUPPORTED")
+        media = os.environ.get("R992_PROTECTED_RECOVERY_MEDIA", "false")
+        require(media in ("true", "false", "") and
+                (media != "true" or os.environ.get("R983_CRASH_RECOVERY") == "true"),
+                "R1053_EXACT_PROTECTED_MEDIA_REQUIRES_CRASH")
     return mode == "true"
 
 
@@ -316,7 +319,9 @@ class RealInnoVmAdapter:
             self.old_setup = (Path(os.environ["ProgramFiles"]) /
                               "DirectInternetMethod" / "Privileged" /
                               "UpdateTransactions" /
-                              "DirectInternetMethod-recovery-1.5.4.exe")
+                              ("DirectInternetMethod-recovery-1.5.7.exe"
+                               if self.exact_forward else
+                               "DirectInternetMethod-recovery-1.5.4.exe"))
         self.failed_setup = qa / "R980_FAILED_PRODUCT_SETUP.exe"
         self.gui = Path(os.environ["LOCALAPPDATA"]) / "Programs" / "DirectInternetMethod" / "app" / "DirectInternetMethod.exe"
         self.service = Path(os.environ["ProgramFiles"]) / "DirectInternetMethod" / "Privileged" / "app" / "DirectInternetMethod.Service.exe"
@@ -532,6 +537,12 @@ class RealInnoVmAdapter:
                 self.gui.parent.parent, self.service.parent.parent)
             require(self._observe_owner_data() == self.owner_hashes,
                     "R1049_OWNER_PREIMAGE_CHANGED_BY_NATIVE_UNINSTALL")
+        if self.exact_forward and os.environ.get("R992_PROTECTED_RECOVERY_MEDIA") == "true":
+            duplicate = self.baseline_receipt.parent / "DirectInternetMethod_1.5.7_Windows_Setup.exe"
+            require(not duplicate.exists() and not duplicate.is_symlink(),
+                    "R1053_UNPROTECTED_PRIOR_MEDIA_REAPPEARED")
+            no_links(self.old_setup)
+            _pin(self.old_setup, self.old_setup_sha)
         if _setup(self.old_setup) != 0:
             raise EngineError("R982_NATIVE_PINNED_OLD_SETUP_RESTORE_FAILED")
         self.old_setup_run = True
@@ -1083,7 +1094,8 @@ def main() -> int:
     media_mode = os.environ.get("R992_PROTECTED_RECOVERY_MEDIA", "false")
     require(media_mode in ("true", "false", ""), "R992_MEDIA_MODE_INVALID")
     require(media_mode != "true" or
-            (crash_mode == "true" and os.environ.get("R984_NATIVE_PREIMAGE") == "true"),
+            (crash_mode == "true" and (exact_forward or
+             os.environ.get("R984_NATIVE_PREIMAGE") == "true")),
             "R992_REQUIRES_REVIEWED_R983_R984_NATIVE_MODE")
     scheduler_mode = os.environ.get("R993_OS_SCHEDULED_RECOVERY", "false")
     require(scheduler_mode in ("true", "false", ""), "R993_MODE_INVALID")

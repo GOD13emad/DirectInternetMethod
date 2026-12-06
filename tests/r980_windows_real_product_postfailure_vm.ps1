@@ -27,12 +27,13 @@ if((git -C $env:GITHUB_WORKSPACE rev-parse HEAD).Trim() -cne $env:GITHUB_SHA){
 if($CommonBrokerRecovery -and $env:R982_EXPECTED_SHA -cne $env:GITHUB_SHA){
  throw 'R982_DISPOSABLE_REVIEWED_VM_ONLY'
 }
+$exactForward=($env:R1049_EXACT_PRIVATE_FORWARD -ceq 'true')
 $r984Mode=($env:R984_NATIVE_PREIMAGE -ceq 'true')
 if($r984Mode -and (!$CommonBrokerRecovery -or $env:R983_CRASH_RECOVERY -cne 'true')){
  throw 'R984_REQUIRES_REVIEWED_R983_NATIVE_CRASH_MODE'
 }
 $r992Mode=($env:R992_PROTECTED_RECOVERY_MEDIA -ceq 'true')
-if($r992Mode -and (!$r984Mode -or !$CommonBrokerRecovery -or $env:R983_CRASH_RECOVERY -cne 'true')){
+if($r992Mode -and ((!$r984Mode -and !$exactForward) -or !$CommonBrokerRecovery -or $env:R983_CRASH_RECOVERY -cne 'true')){
  throw 'R992_REQUIRES_REVIEWED_R983_R984_NATIVE_MODE'
 }
 $r993Mode=($env:R993_OS_SCHEDULED_RECOVERY -ceq 'true')
@@ -44,11 +45,10 @@ $r994Mode=($env:R994_REGISTRAR_EXIT -ceq 'true')
 if($r994Mode -and !$r993Mode){
  throw 'R994_REQUIRES_REVIEWED_R993_OS_SCHEDULED_RECOVERY'
 }
-$exactForward=($env:R1049_EXACT_PRIVATE_FORWARD -ceq 'true')
 if($env:R1049_EXACT_PRIVATE_FORWARD -cnotin @('true','false','',$null)){
  throw 'R1049_MODE_INVALID'
 }
-if($exactForward -and (!$CommonBrokerRecovery -or $r984Mode -or $r992Mode -or
+if($exactForward -and (!$CommonBrokerRecovery -or $r984Mode -or
    $r993Mode -or $r994Mode -or
    [string]::IsNullOrWhiteSpace($env:GH_TOKEN))){
  throw 'R1051_REVIEWED_FORWARD_MODE_ONLY'
@@ -170,7 +170,9 @@ function Get-R992MediaAcl([string]$Path) {
 }
 function Initialize-R992ProtectedMedia {
  $transactions=Join-Path $Priv 'UpdateTransactions'
- $media=Join-Path $transactions 'DirectInternetMethod-recovery-1.5.4.exe'
+ $mediaName=if($exactForward){'DirectInternetMethod-recovery-1.5.7.exe'}else{'DirectInternetMethod-recovery-1.5.4.exe'}
+ $media=Join-Path $transactions $mediaName
+ $priorBytes=if($exactForward){154317211}else{154270907}
  Need (!(Test-Path -LiteralPath $transactions) -and !(Test-Path -LiteralPath $media)) 'R992_FRESH_PROTECTED_SLOT'
  # Compile only the exact already-reviewed ACL policy into a disposable QA
  # probe, so the production store selection is not reimplemented here.
@@ -212,7 +214,7 @@ internal static class Probe
  $input=$null;$output=$null
  try{
   $input=[IO.File]::Open($Old,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
-  Need ($input.Length -eq 154270907 -and (Get-R984HeldMediaSha $input) -ceq $OldSetupSha) 'R992_SOURCE_PIN_BEFORE_COPY'
+  Need ($input.Length -eq $priorBytes -and (Get-R984HeldMediaSha $input) -ceq $OldSetupSha) 'R992_SOURCE_PIN_BEFORE_COPY'
   $output=[IO.File]::Open($media,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
   $input.CopyTo($output)
   $output.Flush($true)
@@ -221,7 +223,7 @@ internal static class Probe
   if($null -ne $input){$input.Dispose()}
  }
  $fileAcl=Get-R992MediaAcl $media
- Need ((Get-Item -LiteralPath $media).Length -eq 154270907 -and
+ Need ((Get-Item -LiteralPath $media).Length -eq $priorBytes -and
        (ShaFile $media) -ceq $OldSetupSha -and (ShaFile $Old) -ceq $OldSetupSha) 'R992_PROTECTED_PRIOR_MEDIA_PIN'
  Remove-Item -LiteralPath $Old -Force
  Need (!(Test-Path -LiteralPath $Old)) 'R992_PROTECTED_MEDIA_SOURCE_RETIRED'
@@ -355,11 +357,14 @@ try {
  if($r984Mode){
   $observed['r984Scope']='R984_NATIVE_METADATA_OBSERVED_NOT_FULL_PREIMAGE'
   $observed['r984Before']=Get-R984NativePreimage
+ }
+ if($r984Mode -or $r992Mode){
+  $priorBytes=if($exactForward){154317211}else{154270907}
   Need (((Get-Item -LiteralPath $Old).Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0) 'R984_OLD_SETUP_NOT_REPARSE'
   # Hold the exact prior asset across the existing broker's native child exit
   # and rollback; no extra copy and no ordinary write/delete sharing.
   $heldOldSetup=[IO.File]::Open($Old,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
-  Need ($heldOldSetup.Length -eq 154270907 -and (Get-R984HeldMediaSha $heldOldSetup) -ceq $OldSetupSha) 'R984_HELD_OLD_SETUP_SHA_PIN'
+  Need ($heldOldSetup.Length -eq $priorBytes -and (Get-R984HeldMediaSha $heldOldSetup) -ceq $OldSetupSha) 'R984_HELD_OLD_SETUP_SHA_PIN'
   $writeDenied=$false
   try{
    $unexpected=[IO.File]::Open($Old,[IO.FileMode]::Open,[IO.FileAccess]::Write,([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
@@ -482,8 +487,11 @@ try {
   $observed['r984After']=Get-R984NativePreimage
   $observed['r984MetadataDifferences']=@(Compare-R984NativePreimage $observed.r984Before $observed.r984After)
   Need ($observed.r984MetadataDifferences.Count -eq 0) 'R984_SELECTED_NATIVE_PREIMAGE_EQUAL'
+ }
+ if($r984Mode -or $r992Mode){
   Need ((Get-R984HeldMediaSha $heldOldSetup) -ceq $OldSetupSha -and (ShaFile $Old) -ceq $OldSetupSha) 'R984_HELD_OLD_SETUP_SHA_UNCHANGED'
   $observed['r984HeldMediaThroughRecovery']=$true
+  if($exactForward){$observed['r1053ExactPriorProtectedMediaHeld']=$true}
  }
  if($r992Mode){
   $afterDir=Get-R992MediaAcl (Split-Path -Parent $Old)

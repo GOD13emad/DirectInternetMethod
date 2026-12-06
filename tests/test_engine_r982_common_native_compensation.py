@@ -313,8 +313,12 @@ if(Test-R993OwnedAction $copy $c $script $config){throw 'R993_NO_TRIGGER_ACCEPTE
             self.assertTrue(vm._exact_forward_mode())
             with patch.dict(os.environ, {"R983_CRASH_RECOVERY": "true"}):
                 self.assertTrue(vm._exact_forward_mode())
-            for key in ("R984_NATIVE_PREIMAGE",
-                        "R992_PROTECTED_RECOVERY_MEDIA", "R993_OS_SCHEDULED_RECOVERY",
+            with patch.dict(os.environ, {"R992_PROTECTED_RECOVERY_MEDIA":"true"}):
+                with self.assertRaisesRegex(EngineError,"R1053_EXACT_PROTECTED_MEDIA_REQUIRES_CRASH"):
+                    vm._exact_forward_mode()
+                with patch.dict(os.environ, {"R983_CRASH_RECOVERY":"true"}):
+                    self.assertTrue(vm._exact_forward_mode())
+            for key in ("R984_NATIVE_PREIMAGE", "R993_OS_SCHEDULED_RECOVERY",
                         "R994_REGISTRAR_EXIT"):
                 with patch.dict(os.environ, {key: "true"}):
                     with self.assertRaisesRegex(EngineError, "R1049_LEGACY_CRASH_MODES"):
@@ -529,6 +533,21 @@ if(Test-R993OwnedAction $copy $c $script $config){throw 'R993_NO_TRIGGER_ACCEPTE
                         src.index("result = reopened.recover_broker_bound"))
         self.assertIn("R1051_PARENT_RESTORED_PREIMAGE_DRIFT",src)
         self.assertIn("R1051_EXACT_FORWARD_PROCESS_RECOVERY",R980.read_text("utf-8-sig"))
+
+    def test_r1053_exact_protected_media_reuses_existing_policy_and_hold(self):
+        src=VM.read_text("utf-8")
+        ps=R980.read_text("utf-8-sig")
+        self.assertIn("DirectInternetMethod-recovery-1.5.7.exe",src)
+        self.assertIn("R1053_UNPROTECTED_PRIOR_MEDIA_REAPPEARED",src)
+        self.assertIn("DirectInternetMethod-recovery-1.5.7.exe",ps)
+        self.assertIn("154317211",ps)
+        self.assertIn("if($r984Mode -or $r992Mode)",ps)
+        self.assertIn("R984_HELD_OLD_SETUP_WRITE_DENIED",ps)
+        self.assertIn("r1053ExactPriorProtectedMediaHeld",ps)
+        self.assertIn("R992_PROTECTED_PRIOR_MEDIA_UNCHANGED",ps)
+        self.assertIn("R992_OWNED_PRIOR_MEDIA_RETIRED",ps)
+        self.assertLess(ps.index("R992_PROTECTED_PRIOR_MEDIA_PIN"),
+                        ps.index("R992_PROTECTED_MEDIA_SOURCE_RETIRED"))
 
     def test_explicit_hosted_exact_source_dispatch_only(self):
         s=CI.read_text("utf-8")
