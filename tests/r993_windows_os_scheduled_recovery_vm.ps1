@@ -157,7 +157,8 @@ if($Mode -ceq 'Recover'){
  [Environment]::SetEnvironmentVariable('GH_TOKEN',$null,'Process')
  & ([string]$c.python) $pythonScript '--r986-recover' ([string]$c.name) ([string]$c.dispatchPin)
  $code=[int]$LASTEXITCODE
- $base=Join-Path (Join-Path $c.runnerTemp 'DIM_R980_REAL_POSTFAIL') $c.name
+ $transactionParent=if($c.exactForward){$folder}else{Join-Path $c.runnerTemp 'DIM_R980_REAL_POSTFAIL'}
+ $base=Join-Path $transactionParent $c.name
  $receipt=Join-Path $base 'r993-system-task-receipt.json'
  if(Test-Path -LiteralPath $receipt){throw 'R993_SYSTEM_RECEIPT_REPLAY'}
  $record=[ordered]@{schema=1;source=$c.source;taskName=$c.taskName;sid=$identity.User.Value;launcherPid=$PID;workerExit=$code;dispatchPin=$c.dispatchPin;action='R986_COMMON_RECOVER_BY_OS_TASK_S4U'}

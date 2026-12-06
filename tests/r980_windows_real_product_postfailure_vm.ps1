@@ -187,12 +187,46 @@ function Initialize-R992ProtectedMedia {
  $code=@'
 using System;
 using System.IO;
+using System.Collections.Generic;
+using System.Text.RegularExpressions;
 using DirectInternetMethod.Service;
 internal static class Probe
 {
     public static int Main(string[] args)
     {
-        if (!OperatingSystem.IsWindows() || args.Length != 1) return 90;
+        if (!OperatingSystem.IsWindows()) return 90;
+        if (args.Length == 2 && args[0] == "--check-tree")
+        {
+            var store = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                "DirectInternetMethod", "Privileged", "UpdateTransactions");
+            var root = Path.GetFullPath(args[1]);
+            if (!string.Equals(Path.GetDirectoryName(root), store, StringComparison.OrdinalIgnoreCase) ||
+                !Regex.IsMatch(Path.GetFileName(root), @"^dim-universal-[a-zA-Z0-9_-]+$") ||
+                !NativeProtectedUpdateAcl.IsProtectedExistingDirectory(store)) return 91;
+            var queue = new Stack<string>();
+            queue.Push(root);
+            int nodes = 0;
+            while (queue.Count != 0)
+            {
+                var node = queue.Pop();
+                if (++nodes > 512) return 92;
+                var attrs = File.GetAttributes(node);
+                if ((attrs & FileAttributes.ReparsePoint) != 0) return 93;
+                if ((attrs & FileAttributes.Directory) != 0)
+                {
+                    if (!NativeProtectedUpdateAcl.IsProtectedExistingDirectory(node)) return 94;
+                    foreach (var child in Directory.EnumerateFileSystemEntries(node))
+                    {
+                        if (queue.Count + nodes >= 512) return 92;
+                        queue.Push(child);
+                    }
+                }
+                else if (!NativeProtectedUpdateAcl.IsProtectedExistingFile(node)) return 95;
+            }
+            Console.WriteLine("R1055_PROTECTED_TREE_NODES=" + nodes);
+            return 0;
+        }
+        if (args.Length != 1) return 90;
         var p = NativeProtectedUpdateAcl.PrepareProtectedTransactionDirectory(args[0]);
         Console.WriteLine(p);
         return 0;
@@ -467,6 +501,11 @@ try {
     $observed['r993OsScheduledS4uRecoveryObserved']=$true
     if($exactForward){
      Need ($result.r1054_exact_forward_os_scheduled_recovery -eq $true) 'R1054_EXACT_FORWARD_OS_SCHEDULED_RECOVERY'
+     $tree=$result.r1055_protected_journal_tree
+     Need ($null -ne $tree -and @($tree.PSObject.Properties).Count -eq 5) 'R1055_PROTECTED_JOURNAL_EVIDENCE'
+     foreach($n in @('before','after','parent_before','parent_after_child','parent_after')){
+      Need ($tree.$n -ge 1 -and $tree.$n -le 512) 'R1055_PROTECTED_JOURNAL_NODE_COUNT'
+     }
     }
     if($r994Mode){
      Need ($result.r994_registrar_exit -eq 81 -and
@@ -502,6 +541,10 @@ try {
         $afterFile.sddl -ceq $r992Record.fileAcl.sddl -and
         (ShaFile $Old) -ceq $OldSetupSha -and
         $result.r992_protected_recovery_media -eq $true) 'R992_PROTECTED_PRIOR_MEDIA_UNCHANGED'
+  if($exactForward -and $r993Mode){
+   $owned=@(Get-ChildItem -LiteralPath (Split-Path -Parent $Old) -Force)
+   Need ($owned.Count -eq 1 -and $owned[0].FullName -ceq $Old) 'R1055_PROTECTED_FIXTURE_CLEANUP_COMPLETE'
+  }
   $observed['r992ProtectedMediaRecovered']=$true
   $observed['r992After']=[ordered]@{directoryAcl=$afterDir;fileAcl=$afterFile}
  }

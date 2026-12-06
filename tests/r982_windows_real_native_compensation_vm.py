@@ -659,12 +659,51 @@ class CrashAfterApplyAdapter(RealInnoVmAdapter):
         raise EngineError("R983_CHILD_NATIVE_FAILURE_NOT_OBSERVED")
 
 
-def _read_crash_dispatch(qa: Path, name: str, expected_pin: str | None = None):
-    require(name.startswith("dim-universal-") and Path(name).name == name,
-            "R983_CHILD_BASE_INVALID")
-    base = qa / name
+def _protected_journal_mode() -> bool:
+    return _exact_forward_mode() and os.environ.get("R993_OS_SCHEDULED_RECOVERY") == "true"
+
+
+def _transaction_parent(qa: Path) -> Path:
+    if not _protected_journal_mode():
+        return qa
+    root = Path(os.environ["ProgramFiles"]) / "DirectInternetMethod" / "Privileged" / "UpdateTransactions"
+    no_links(root)
+    require(root.is_dir() and root.resolve() == root,
+            "R1055_PROTECTED_JOURNAL_PARENT_REQUIRED")
+    return root
+
+
+def _crash_base(qa: Path, name: str) -> Path:
+    require(re.fullmatch(r"dim-universal-[a-zA-Z0-9_-]+", name) is not None
+            and Path(name).name == name, "R983_CHILD_BASE_INVALID")
+    parent = _transaction_parent(qa)
+    base = parent / name
+    no_links(base)
     require(base.is_dir() and not base.is_symlink() and
-            base.resolve().parent == qa.resolve(), "R983_CHILD_BASE_INVALID")
+            base.resolve().parent == parent.resolve(), "R983_CHILD_BASE_INVALID")
+    return base
+
+
+def _verify_protected_transaction_tree(qa: Path, base: Path) -> int:
+    # The existing compiled QA probe reuses the actual production ACL policy.
+    # No claim of independent executable provenance or production authority.
+    require(_protected_journal_mode() and _crash_base(qa, base.name) == base,
+            "R1055_PROTECTED_JOURNAL_SCOPE")
+    dll = qa / "R992AclProbe" / "bin" / "Release" / "net10.0-windows" / "AclProbe.dll"
+    no_links(dll)
+    require(dll.is_file(), "R1055_EXISTING_ACL_PROBE_MISSING")
+    result = subprocess.run(["dotnet", str(dll), "--check-tree", str(base)],
+                            capture_output=True, text=True, timeout=30)
+    match = re.fullmatch(r"R1055_PROTECTED_TREE_NODES=([1-9][0-9]{0,2})",
+                         result.stdout.strip())
+    require(result.returncode == 0 and match is not None and
+            int(match.group(1)) <= 512,
+            "R1055_PROTECTED_TREE_ACL_REJECTED:" + result.stderr[-400:])
+    return int(match.group(1))
+
+
+def _read_crash_dispatch(qa: Path, name: str, expected_pin: str | None = None):
+    base = _crash_base(qa, name)
     inp = base / "r983-dispatch.json"
     require(inp.is_file() and not inp.is_symlink() and
             0 < inp.stat().st_size <= 65536, "R983_CHILD_DISPATCH_MISSING")
@@ -700,6 +739,8 @@ def _read_crash_dispatch(qa: Path, name: str, expected_pin: str | None = None):
 
 def _run_crash_child(qa: Path, cfg: dict, name: str,
                      forward_build: dict | None = None) -> int:
+    if _protected_journal_mode():
+        _verify_protected_transaction_tree(qa, _crash_base(qa, name))
     base, plan, pb, pin, rb, intent, sources = _read_crash_dispatch(qa, name)
     adapter = CrashAfterApplyAdapter(qa, base,
         new_gui=cfg["new_gui"], new_service=cfg["new_service"],
@@ -722,6 +763,8 @@ def _run_recovery_worker(qa: Path, cfg: dict, name: str,
     report = base / "r986-recovery.json"
     require(not report.exists() and not report.is_symlink(),
             "R986_RECOVERY_WORKER_REPLAY_DENIED")
+    protected_nodes_before = (_verify_protected_transaction_tree(qa, base)
+                              if _protected_journal_mode() else None)
     observation_path = base / "r983-native-failure.json"
     require(observation_path.is_file() and not observation_path.is_symlink() and
             0 < observation_path.stat().st_size <= 65536,
@@ -767,6 +810,10 @@ def _run_recovery_worker(qa: Path, cfg: dict, name: str,
             "prior_receipt_sha256": recovery.baseline_receipt_pin,
             "selected_native_pair_restored": True,
             "native_self_cleanup": recovery.inno_retirement_observation}
+    if _protected_journal_mode():
+        evidence["r1055_protected_tree"] = {
+            "before": protected_nodes_before,
+            "after": _verify_protected_transaction_tree(qa, base)}
     atomic_json(report, evidence)
     print("R986_FRESH_RECOVERY_PROCESS_CONFIRMED")
     return 0
@@ -839,7 +886,7 @@ def _run_os_scheduled_recovery(workspace: Path, qa: Path, base: Path,
             (exact_forward or os.environ.get("R984_NATIVE_PREIMAGE") == "true") and
             os.environ.get("R983_CRASH_RECOVERY") == "true" and
             os.environ.get("GITHUB_SHA") == source and
-            base.resolve().parent == qa.resolve(),
+            base.resolve().parent == _transaction_parent(qa).resolve(),
             "R993_REQUIRES_REVIEWED_R992_NATIVE_VM")
     from csv import reader as csv_reader
     from re import fullmatch
@@ -974,7 +1021,7 @@ def _recover_after_child_exit(workspace: Path, qa: Path, cfg: dict,
                               fixture, plan, pb, pin, rb, intent,
                               sources, ledger):
     base = fixture.base
-    require(base.resolve().parent == qa.resolve(), "R983_CHILD_BASE_INVALID")
+    require(base.resolve().parent == _transaction_parent(qa).resolve(), "R983_CHILD_BASE_INVALID")
     dispatch = base / "r983-dispatch.json"
     atomic_json(dispatch, {
         "platform": plan.platform, "product": plan.product,
@@ -984,6 +1031,8 @@ def _recover_after_child_exit(workspace: Path, qa: Path, cfg: dict,
                     for name, (folder, digest) in sources.items()},
     })
     dispatch_pin = hashlib.sha256(dispatch.read_bytes()).hexdigest()
+    before = (_verify_protected_transaction_tree(qa, base)
+              if _protected_journal_mode() else None)
     child = subprocess.run(
         [sys.executable, str(Path(__file__).resolve()), "--r983-child", base.name],
         cwd=workspace, timeout=720)
@@ -996,6 +1045,8 @@ def _recover_after_child_exit(workspace: Path, qa: Path, cfg: dict,
             fixture.core._intent(pending) == intent and
             ledger.inspect_fixture()["active_phase"] == "applying",
             "R983_PERSISTED_INTENT_DRIFT")
+    after_child = (_verify_protected_transaction_tree(qa, base)
+                   if _protected_journal_mode() else None)
     command = [sys.executable, str(Path(__file__).resolve()), "--r986-recover",
                base.name, dispatch_pin]
     task_evidence = None
@@ -1013,6 +1064,8 @@ def _recover_after_child_exit(workspace: Path, qa: Path, cfg: dict,
                        "old_setup_run", "after_failure"}
     if _exact_forward_mode():
         expected_fields.add("r1051_exact_forward")
+    if _protected_journal_mode():
+        expected_fields.add("r1055_protected_tree")
     require(type(evidence) is dict and set(evidence) == expected_fields and
             type(evidence["schema"]) is int and evidence["schema"] == 1 and
             type(evidence["worker_pid"]) is int and evidence["worker_pid"] > 0 and
@@ -1069,6 +1122,14 @@ def _recover_after_child_exit(workspace: Path, qa: Path, cfg: dict,
             ledger.inspect_fixture()["active_phase"] is None and
             ledger.inspect_fixture()["used_ids"] == 1,
             "R983_RECOVERY_NOT_FINAL")
+    if _protected_journal_mode():
+        counts = evidence["r1055_protected_tree"]
+        require(type(counts) is dict and set(counts) == {"before", "after"}
+                and all(type(n) is int and 0 < n <= 512 for n in counts.values()),
+                "R1055_PROTECTED_TREE_EVIDENCE_INVALID")
+        evidence["r1055_protected_tree"] = dict(
+            counts, parent_before=before, parent_after_child=after_child,
+            parent_after=_verify_protected_transaction_tree(qa, base))
     if task_evidence is not None:
         evidence["r993_task"] = task_evidence
     print("R983_REAL_NATIVE_CHILD_EXIT_RESTORED")
@@ -1144,7 +1205,7 @@ def main() -> int:
         "test_policy_bound_request_survives_real_coordinator_journal")
     if crash_mode == "true":
         # Child paths are restricted to one disposable, existing QA root.
-        with patch.object(tempfile, "tempdir", str(qa)):
+        with patch.object(tempfile, "tempdir", str(_transaction_parent(qa))):
             fixture.setUp()
     else:
         fixture.setUp()
@@ -1255,6 +1316,7 @@ def main() -> int:
                 data["r993_reboot_accepted"] = False
                 if exact_forward:
                     data["r1054_exact_forward_os_scheduled_recovery"] = True
+                    data["r1055_protected_journal_tree"] = recovery_evidence["r1055_protected_tree"]
                 if registrar_mode == "true":
                     require(type(task.get("r994_registrar_pid")) is int and
                             task["r994_registrar_pid"] !=

@@ -576,6 +576,38 @@ if(Test-R993OwnedAction $copy $c $script $config){throw 'R993_NO_TRIGGER_ACCEPTE
         self.assertIn("R1054_EXACT_FORWARD_OS_SCHEDULED_RECOVERY",ps)
         self.assertNotIn("Start-ScheduledTask",task)
 
+    def test_r1055_protected_transaction_path_and_scope(self):
+        import os
+        import tempfile
+        from unittest.mock import patch
+        from tests import r982_windows_real_native_compensation_vm as vm
+        from installer_engine.engine import EngineError
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td).resolve()
+            qa=root/"qa"
+            qa.mkdir()
+            store=root/"DirectInternetMethod"/"Privileged"/"UpdateTransactions"
+            store.mkdir(parents=True)
+            name="dim-universal-test_1"
+            (store/name).mkdir()
+            (qa/name).mkdir()
+            with patch.dict(os.environ, {"ProgramFiles":str(root),
+                    "R1049_EXACT_PRIVATE_FORWARD":"true",
+                    "R983_CRASH_RECOVERY":"true",
+                    "R992_PROTECTED_RECOVERY_MEDIA":"true",
+                    "R993_OS_SCHEDULED_RECOVERY":"true"},clear=True):
+                self.assertEqual(vm._crash_base(qa,name),store/name)
+                with self.assertRaisesRegex(EngineError,"R983_CHILD_BASE_INVALID"):
+                    vm._crash_base(qa,"dim-universal-../wrong")
+                with self.assertRaisesRegex(EngineError,"R1055_PROTECTED_JOURNAL_SCOPE"):
+                    vm._verify_protected_transaction_tree(qa,qa/name)
+                with patch.dict(os.environ,{"R993_OS_SCHEDULED_RECOVERY":"false"}):
+                    self.assertEqual(vm._crash_base(qa,name),qa/name)
+        ps=R980.read_text("utf-8-sig")
+        self.assertIn('NativeProtectedUpdateAcl.IsProtectedExistingDirectory(node)',ps)
+        self.assertIn('NativeProtectedUpdateAcl.IsProtectedExistingFile(node)',ps)
+        self.assertIn("R1055_PROTECTED_JOURNAL_NODE_COUNT",ps)
+
     def test_explicit_hosted_exact_source_dispatch_only(self):
         s=CI.read_text("utf-8")
         self.assertIn("native_broker_recovery_candidate_sha:",s)
