@@ -29,6 +29,73 @@ spec.loader.exec_module(fixture)
 
 
 class R938FixtureContracts(unittest.TestCase):
+    def test_r1052_real_socket_early_denial_and_ready_frame(self):
+        import socket
+        from concurrent.futures import ThreadPoolExecutor
+        raw = b"synthetic request"
+        cases = (("wrong-uid", "R938_KERNEL_UID_DENIED"),
+                 ("polkit-denied", "R940_OS_POLKIT_DENIED"))
+        for mode, reason in cases:
+            with self.subTest(mode=mode):
+                client, server = socket.socketpair()
+                with client, server:
+                    client.settimeout(2)
+                    server.settimeout(2)
+                    fixture.send(server, {"status":"DENIED","reason":reason})
+                    server.shutdown(socket.SHUT_WR)
+                    wire=fixture.exchange_client_request(client,raw,mode)
+                    self.assertEqual(json.loads(wire),{"status":"DENIED","reason":reason})
+                    client.shutdown(socket.SHUT_WR)
+                    self.assertEqual(server.recv(1),b"")
+        # A normal authorized round trip must transmit the exact frame.
+        client,server=socket.socketpair()
+        with client,server,ThreadPoolExecutor(max_workers=1) as pool:
+            client.settimeout(2)
+            server.settimeout(2)
+            def peer():
+                fixture.send(server,{"status":"R1052_READY_FOR_SYNTHETIC_REQUEST"})
+                self.assertEqual(fixture.request(server),raw)
+                fixture.send(server,{"status":"COMPLETED_SYNTHETIC_SYSTEMD_POSTFLIGHT"})
+            job=pool.submit(peer)
+            wire=fixture.exchange_client_request(client,raw,"good")
+            job.result(timeout=3)
+            self.assertEqual(json.loads(wire)["status"],"COMPLETED_SYNTHETIC_SYSTEMD_POSTFLIGHT")
+
+    def test_r1052_no_implicit_denial_or_cut_on_transport_failure(self):
+        import socket
+        from concurrent.futures import ThreadPoolExecutor
+        for mode in ("wrong-uid","polkit-denied","expect-cut","good"):
+            client,server=socket.socketpair()
+            with client,server:
+                client.settimeout(2)
+                server.close()
+                with self.assertRaises((ValueError,ConnectionResetError)):
+                    fixture.exchange_client_request(client,b"request",mode)
+        for mode,greeting,error in (
+            ("wrong-uid",{"status":"R1052_READY_FOR_SYNTHETIC_REQUEST"},"R1052_EARLY_DENIAL_MISMATCH"),
+            ("polkit-denied",{"status":"DENIED","reason":"R938_KERNEL_UID_DENIED"},"R1052_EARLY_DENIAL_MISMATCH"),
+            ("good",{"status":"DENIED","reason":"R938_KERNEL_UID_DENIED"},"R1052_READY_FRAME_MISMATCH"),
+            ("expect-cut",{"status":"DENIED","reason":"R938_KERNEL_UID_DENIED"},"R1052_READY_FRAME_MISMATCH")):
+            client,server=socket.socketpair()
+            with client,server:
+                client.settimeout(2)
+                fixture.send(server,greeting)
+                with self.assertRaisesRegex(ValueError,error):
+                    fixture.exchange_client_request(client,b"request",mode)
+        # Expected reserved-cut transport result only after READY and request.
+        client,server=socket.socketpair()
+        with client,server,ThreadPoolExecutor(max_workers=1) as pool:
+            client.settimeout(2)
+            server.settimeout(2)
+            def peer():
+                fixture.send(server,{"status":"R1052_READY_FOR_SYNTHETIC_REQUEST"})
+                self.assertEqual(fixture.request(server),b"request")
+                server.close()
+            job=pool.submit(peer)
+            self.assertEqual(fixture.exchange_client_request(client,b"request","expect-cut"),b"")
+            job.result(timeout=3)
+
+
     @unittest.skipUnless(sys.platform.startswith("linux"), "Linux-only source build")
     def test_r940_installed_action_is_root_metadata_not_client_grant(self):
         with tempfile.TemporaryDirectory(prefix="dim-r940-action-") as tmp:

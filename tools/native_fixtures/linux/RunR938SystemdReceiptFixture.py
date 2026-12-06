@@ -348,6 +348,10 @@ def serve(root: Path) -> None:
                             send(conn, {"status": "DENIED",
                                         "reason": "R940_OS_POLKIT_DENIED"})
                             continue
+                    # Explicit fixture-only framing: authorization precedes
+                    # request transmission. A denied peer need not race a
+                    # server that closes without reading its request body.
+                    send(conn, {"status": "R1052_READY_FOR_SYNTHETIC_REQUEST"})
                     raw = request(conn)
                     if digest(raw) != meta["request_sha256"]:
                         send(conn, {"status": "DENIED", "reason": "R938_REQUEST_SHA_MISMATCH"})
@@ -402,6 +406,31 @@ def serve(root: Path) -> None:
                         pass
 
 
+def exchange_client_request(conn: socket.socket, raw: bytes, mode: str) -> bytes:
+    # Only an exact early denial or an exact ready frame is valid. In
+    # particular EPIPE, EOF, reset and timeout alone never prove a denial.
+    greeting = request(conn)
+    response = json.loads(greeting)
+    early_denial = {
+        "wrong-uid": "R938_KERNEL_UID_DENIED",
+        "polkit-denied": "R940_OS_POLKIT_DENIED",
+    }.get(mode)
+    if early_denial is not None:
+        if response != {"status": "DENIED", "reason": early_denial}:
+            raise ValueError("R1052_EARLY_DENIAL_MISMATCH")
+        return greeting
+    if response != {"status": "R1052_READY_FOR_SYNTHETIC_REQUEST"}:
+        raise ValueError("R1052_READY_FRAME_MISMATCH")
+    conn.sendall(struct.pack("<I", len(raw)) + raw)
+    try:
+        return request(conn)
+    except (ValueError, ConnectionResetError) as exc:
+        if mode == "expect-cut" and (isinstance(exc, ConnectionResetError) or
+                                     str(exc) == "R938_TRUNCATED_PACKET"):
+            return b""
+        raise
+
+
 def client(directory: Path, root: Path, mode: str) -> None:
     exact_root(root)
     raw = (directory / "broker-request.json").read_bytes()
@@ -410,17 +439,12 @@ def client(directory: Path, root: Path, mode: str) -> None:
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
         conn.settimeout(8)
         conn.connect(str(root / "public/broker.sock"))
-        conn.sendall(struct.pack("<I", len(raw)) + raw)
-        try:
-            wire = request(conn)
-        except (ValueError, ConnectionResetError) as exc:
-            if mode == "expect-cut" and (isinstance(exc, ConnectionResetError) or
-                                         str(exc) == "R938_TRUNCATED_PACKET"):
+        wire = exchange_client_request(conn, raw, mode)
+        if mode == "expect-cut":
+            if wire == b"":
                 print(canonical({"mode": mode, "status":
                     "R975_EXPECTED_ROOT_EXIT_AFTER_RESERVED_NOT_ACCEPTED"}).decode())
                 return
-            raise
-        if mode == "expect-cut":
             raise ValueError("R975_ROOT_CUT_NOT_OBSERVED")
         response = json.loads(wire)
     if mode == "good":
