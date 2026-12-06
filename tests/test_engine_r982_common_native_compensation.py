@@ -211,7 +211,7 @@ foreach($name in @('Need','Hex','Assert-R993Identity')){
 }
 $sha='a'*40
 $obj=[pscustomobject]@{
-  schema=1;source=$sha;dispatchPin='b'*64;scriptSha='c'*64;pythonScriptSha='d'*64;
+  schema=1;source=$sha;exactForward=$true;dispatchPin='b'*64;scriptSha='c'*64;pythonScriptSha='d'*64;
   name='dim-universal-test_ab12';taskName=('DIMR993VM-'+$sha.Substring(0,12));
   ownerSid='S-1-5-21-3414932011-3134797172-3625386099-513';
   ownerName='RUNNER\runneradmin'
@@ -220,6 +220,7 @@ if(($obj.name -cmatch '^dim-universal-[0-9a-zA-Z-]+$') -or
    !($obj.name -cmatch '^dim-universal-[a-zA-Z0-9_-]+$')){throw 'ROOT_NOT_REPRODUCED'}
 Assert-R993Identity $obj
 foreach($case in @(
+  @('exactForward','true','R1054_EXACT_FORWARD_MODE_SCHEMA'),
   @('name','dim-universal-test/../bad','R993_TEMP_BASE_NAME_DRIFT'),
   @('name','dim-universal','R993_TEMP_BASE_NAME_DRIFT'),
   @('ownerSid','S-1-5-18','R993_OWNER_SID_DRIFT'),
@@ -318,11 +319,18 @@ if(Test-R993OwnedAction $copy $c $script $config){throw 'R993_NO_TRIGGER_ACCEPTE
                     vm._exact_forward_mode()
                 with patch.dict(os.environ, {"R983_CRASH_RECOVERY":"true"}):
                     self.assertTrue(vm._exact_forward_mode())
-            for key in ("R984_NATIVE_PREIMAGE", "R993_OS_SCHEDULED_RECOVERY",
-                        "R994_REGISTRAR_EXIT"):
+            with patch.dict(os.environ, {"R984_NATIVE_PREIMAGE": "true"}):
+                with self.assertRaisesRegex(EngineError, "R1049_LEGACY_CRASH_MODES"):
+                    vm._exact_forward_mode()
+            for key in ("R993_OS_SCHEDULED_RECOVERY", "R994_REGISTRAR_EXIT"):
                 with patch.dict(os.environ, {key: "true"}):
-                    with self.assertRaisesRegex(EngineError, "R1049_LEGACY_CRASH_MODES"):
+                    with self.assertRaisesRegex(EngineError, "R1054_EXACT_SCHEDULED_MODE_REQUIRES_PROTECTED_CHAIN"):
                         vm._exact_forward_mode()
+            with patch.dict(os.environ, {"R983_CRASH_RECOVERY":"true",
+                   "R992_PROTECTED_RECOVERY_MEDIA":"true",
+                   "R993_OS_SCHEDULED_RECOVERY":"true",
+                   "R994_REGISTRAR_EXIT":"true"}):
+                self.assertTrue(vm._exact_forward_mode())
         with patch.dict(os.environ, {"R1049_EXACT_PRIVATE_FORWARD": "bad"}, clear=True):
             with self.assertRaisesRegex(EngineError, "R1049_MODE_INVALID"):
                 vm._exact_forward_mode()
@@ -548,6 +556,25 @@ if(Test-R993OwnedAction $copy $c $script $config){throw 'R993_NO_TRIGGER_ACCEPTE
         self.assertIn("R992_OWNED_PRIOR_MEDIA_RETIRED",ps)
         self.assertLess(ps.index("R992_PROTECTED_PRIOR_MEDIA_PIN"),
                         ps.index("R992_PROTECTED_MEDIA_SOURCE_RETIRED"))
+
+    def test_r1054_exact_forward_scheduler_reuses_bound_offline_mode(self):
+        vm=VM.read_text("utf-8")
+        ps=R980.read_text("utf-8-sig")
+        task=(ROOT/"tests/r993_windows_os_scheduled_recovery_vm.ps1").read_text("utf-8-sig")
+        for marker in ('"exactForward": exact_forward',
+                       'record.get("exactForward") is _exact_forward_mode()',
+                       'r1054_exact_forward_os_scheduled_recovery',
+                       'R1054_EXACT_SCHEDULED_MODE_REQUIRES_PROTECTED_CHAIN'):
+            self.assertIn(marker,vm)
+        for marker in ("R1054_EXACT_FORWARD_MODE_SCHEMA","R1054_REGISTRATION_MODE_DRIFT",
+                       "R1054_REVIEWED_FORWARD_S4U_ONLY","R1054_REGISTERED_ACTION_REQUIRED",
+                       "$env:R951_EXPECTED_SHA=[string]$c.source",
+                       "$env:R1049_EXACT_PRIVATE_FORWARD=if($c.exactForward)",
+                       "$env:R984_NATIVE_PREIMAGE=if($c.exactForward)",
+                       "SetEnvironmentVariable('GH_TOKEN',$null,'Process')"):
+            self.assertIn(marker,task)
+        self.assertIn("R1054_EXACT_FORWARD_OS_SCHEDULED_RECOVERY",ps)
+        self.assertNotIn("Start-ScheduledTask",task)
 
     def test_explicit_hosted_exact_source_dispatch_only(self):
         s=CI.read_text("utf-8")

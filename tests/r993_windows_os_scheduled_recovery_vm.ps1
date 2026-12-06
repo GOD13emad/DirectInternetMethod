@@ -11,6 +11,7 @@ function Need([bool]$ok,[string]$label){if(!$ok){throw $label}}
 function Hex([string]$value,[int]$size){return $value -cmatch ('^[a-f0-9]{'+$size+'}$')}
 function Assert-R993Identity([object]$c) {
  Need ($c.schema -eq 1) 'R993_SCHEMA_DRIFT'
+ Need ($c.exactForward -is [bool]) 'R1054_EXACT_FORWARD_MODE_SCHEMA'
  Need (Hex ([string]$c.source) 40) 'R993_SOURCE_PIN_DRIFT'
  Need (Hex ([string]$c.dispatchPin) 64) 'R993_DISPATCH_PIN_DRIFT'
  Need (Hex ([string]$c.scriptSha) 64) 'R993_SCRIPT_PIN_DRIFT'
@@ -86,6 +87,11 @@ if($Mode -ceq 'Register'){
        (git -C $c.workspace rev-parse HEAD).Trim() -ceq $c.source -and
        $env:R993_OS_SCHEDULED_RECOVERY -ceq 'true' -and
        $env:R992_PROTECTED_RECOVERY_MEDIA -ceq 'true') 'R993_REVIEWED_HOST_ONLY'
+ Need ($c.exactForward -eq ($env:R1049_EXACT_PRIVATE_FORWARD -ceq 'true')) 'R1054_REGISTRATION_MODE_DRIFT'
+ if($c.exactForward){
+  Need ($env:R951_EXPECTED_SHA -ceq $c.source -and $env:R984_NATIVE_PREIMAGE -cne 'true' -and
+        $env:R983_CRASH_RECOVERY -ceq 'true' -and [string]::IsNullOrEmpty($env:GH_TOKEN)) 'R1054_REVIEWED_FORWARD_S4U_ONLY'
+ }
  $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
  $principal=[Security.Principal.WindowsPrincipal]::new($identity)
  Need ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) -and
@@ -121,9 +127,13 @@ if($Mode -ceq 'Register'){
 }
 if($Mode -ceq 'Recover'){
  $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+ $principal=[Security.Principal.WindowsPrincipal]::new($identity)
  Need ($identity.User.Value -ceq $c.ownerSid -and
-       $identity.User.Value -cne 'S-1-5-18') 'R993_NOT_APPROVED_OWNER_CONTEXT'
+       $identity.User.Value -cne 'S-1-5-18' -and
+       $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) 'R993_NOT_APPROVED_OWNER_CONTEXT'
  Verify-ScriptPins
+ $task=Get-ScheduledTask -TaskName $c.taskName -ErrorAction Stop
+ Need (Test-R993OwnedAction $task $c $script $Config) 'R1054_REGISTERED_ACTION_REQUIRED'
  $env:CI='true'
  $env:GITHUB_ACTIONS='true'
  $env:RUNNER_ENVIRONMENT='github-hosted'
@@ -137,9 +147,14 @@ if($Mode -ceq 'Recover'){
  $env:R980_EXPECTED_SHA=[string]$c.source
  $env:R982_EXPECTED_SHA=[string]$c.source
  $env:R983_CRASH_RECOVERY='true'
- $env:R984_NATIVE_PREIMAGE='true'
+ # Reconstruct only the reviewed mode; S4U cannot use artifact credentials.
+ $env:R1049_EXACT_PRIVATE_FORWARD=if($c.exactForward){'true'}else{'false'}
+ $env:R984_NATIVE_PREIMAGE=if($c.exactForward){'false'}else{'true'}
+ $env:R951_EXPECTED_SHA=[string]$c.source
  $env:R992_PROTECTED_RECOVERY_MEDIA='true'
  $env:R993_OS_SCHEDULED_RECOVERY='true'
+ $env:R994_REGISTRAR_EXIT='false'
+ [Environment]::SetEnvironmentVariable('GH_TOKEN',$null,'Process')
  & ([string]$c.python) $pythonScript '--r986-recover' ([string]$c.name) ([string]$c.dispatchPin)
  $code=[int]$LASTEXITCODE
  $base=Join-Path (Join-Path $c.runnerTemp 'DIM_R980_REAL_POSTFAIL') $c.name

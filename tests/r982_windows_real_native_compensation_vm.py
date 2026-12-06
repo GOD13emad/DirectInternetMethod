@@ -152,13 +152,19 @@ def _exact_forward_mode() -> bool:
     require(mode in ("true", "false", ""), "R1049_MODE_INVALID")
     if mode == "true":
         require(all(os.environ.get(key, "false") in ("false", "") for key in
-                    ("R984_NATIVE_PREIMAGE", "R993_OS_SCHEDULED_RECOVERY",
-                     "R994_REGISTRAR_EXIT")),
+                    ("R984_NATIVE_PREIMAGE",)),
                 "R1049_LEGACY_CRASH_MODES_NOT_YET_SUPPORTED")
         media = os.environ.get("R992_PROTECTED_RECOVERY_MEDIA", "false")
         require(media in ("true", "false", "") and
                 (media != "true" or os.environ.get("R983_CRASH_RECOVERY") == "true"),
                 "R1053_EXACT_PROTECTED_MEDIA_REQUIRES_CRASH")
+        scheduled = os.environ.get("R993_OS_SCHEDULED_RECOVERY", "false")
+        registrar = os.environ.get("R994_REGISTRAR_EXIT", "false")
+        require(scheduled in ("true", "false", "") and
+                registrar in ("true", "false", "") and
+                (scheduled != "true" or media == "true") and
+                (registrar != "true" or scheduled == "true"),
+                "R1054_EXACT_SCHEDULED_MODE_REQUIRES_PROTECTED_CHAIN")
     return mode == "true"
 
 
@@ -789,8 +795,9 @@ def _run_r994_registrar_exit(workspace: Path, qa: Path, source: str,
             100 < config.stat().st_size <= 8192 and
             script.is_file() and not script.is_symlink(),
             "R994_PROTECTED_HANDBACK_IDENTITY_REQUIRED")
-    record = json.loads(config.read_text(encoding="utf-8"))
+    record = json.loads(config.read_text(encoding="utf-8"), object_pairs_hook=_unique_pairs)
     require(type(record) is dict and
+            record.get("exactForward") is _exact_forward_mode() and
             record.get("schema") == 1 and
             record.get("source") == source and
             record.get("name") == base.name and
@@ -826,9 +833,10 @@ def _run_os_scheduled_recovery(workspace: Path, qa: Path, base: Path,
     actual installed GUI owner. S4U preserves the original runner SID without
     storing a password; it cannot use network resources or encrypted files.
     """
+    exact_forward = _exact_forward_mode()
     require(os.name == "nt" and
             os.environ.get("R992_PROTECTED_RECOVERY_MEDIA") == "true" and
-            os.environ.get("R984_NATIVE_PREIMAGE") == "true" and
+            (exact_forward or os.environ.get("R984_NATIVE_PREIMAGE") == "true") and
             os.environ.get("R983_CRASH_RECOVERY") == "true" and
             os.environ.get("GITHUB_SHA") == source and
             base.resolve().parent == qa.resolve(),
@@ -844,10 +852,13 @@ def _run_os_scheduled_recovery(workspace: Path, qa: Path, base: Path,
     owner, owner_sid = identity[0]
     runner = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
     protected = Path(os.environ["ProgramFiles"]) / "DirectInternetMethod" / "Privileged" / "UpdateTransactions"
+    media = protected / ("DirectInternetMethod-recovery-1.5.7.exe" if exact_forward
+                         else "DirectInternetMethod-recovery-1.5.4.exe")
     require(protected.is_dir() and not protected.is_symlink() and
-            protected.resolve() == protected and
-            (protected / "DirectInternetMethod-recovery-1.5.4.exe").is_file(),
+            protected.resolve() == protected and media.is_file(),
             "R993_PROTECTED_RECOVERY_SOURCE_REQUIRED")
+    no_links(media)
+    _pin(media, PRIVATE_157_SETUP_SHA if exact_forward else OLD_SETUP_SHA)
     launcher = workspace / "tests" / "r993_windows_os_scheduled_recovery_vm.ps1"
     cfg = protected / "R993RecoveryConfig.json"
     task_script = protected / "R993ProtectedRecoveryHarness.ps1"
@@ -859,7 +870,7 @@ def _run_os_scheduled_recovery(workspace: Path, qa: Path, base: Path,
             "R993_FRESH_SCHEDULED_SLOT_REQUIRED")
     task_name = "DIMR993VM-" + source[:12]
     atomic_json(cfg, {
-        "schema": 1, "source": source,
+        "schema": 1, "source": source, "exactForward": exact_forward,
         "name": base.name, "dispatchPin": dispatch_pin,
         "scriptSha": _sha(launcher).lower(),
         "pythonScriptSha": _sha(Path(__file__)).lower(),
@@ -1242,6 +1253,8 @@ def main() -> int:
                 data["r993_task_worker_exit"] = task["workerExit"]
                 data["r993_os_supervisor_accepted"] = False
                 data["r993_reboot_accepted"] = False
+                if exact_forward:
+                    data["r1054_exact_forward_os_scheduled_recovery"] = True
                 if registrar_mode == "true":
                     require(type(task.get("r994_registrar_pid")) is int and
                             task["r994_registrar_pid"] !=

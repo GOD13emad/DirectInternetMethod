@@ -49,7 +49,6 @@ if($env:R1049_EXACT_PRIVATE_FORWARD -cnotin @('true','false','',$null)){
  throw 'R1049_MODE_INVALID'
 }
 if($exactForward -and (!$CommonBrokerRecovery -or $r984Mode -or
-   $r993Mode -or $r994Mode -or
    [string]::IsNullOrWhiteSpace($env:GH_TOKEN))){
  throw 'R1051_REVIEWED_FORWARD_MODE_ONLY'
 }
@@ -466,6 +465,9 @@ try {
           $result.r993_os_supervisor_accepted -eq $false -and
           $result.r993_reboot_accepted -eq $false) 'R993_REAL_NATIVE_OS_SCHEDULED_RECOVERY'
     $observed['r993OsScheduledS4uRecoveryObserved']=$true
+    if($exactForward){
+     Need ($result.r1054_exact_forward_os_scheduled_recovery -eq $true) 'R1054_EXACT_FORWARD_OS_SCHEDULED_RECOVERY'
+    }
     if($r994Mode){
      Need ($result.r994_registrar_exit -eq 81 -and
            $result.r994_os_trigger_after_registrar_exit -eq $true -and
