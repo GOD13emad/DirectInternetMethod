@@ -7,6 +7,7 @@ universal coordinator and replay ledger, with no native commands from input.
 """
 from __future__ import annotations
 
+import base64
 import ctypes
 import hashlib
 import json
@@ -151,7 +152,7 @@ def _exact_forward_mode() -> bool:
     require(mode in ("true", "false", ""), "R1049_MODE_INVALID")
     if mode == "true":
         require(all(os.environ.get(key, "false") in ("false", "") for key in
-                    ("R983_CRASH_RECOVERY", "R984_NATIVE_PREIMAGE",
+                    ("R984_NATIVE_PREIMAGE",
                      "R992_PROTECTED_RECOVERY_MEDIA", "R993_OS_SCHEDULED_RECOVERY",
                      "R994_REGISTRAR_EXIT")),
                 "R1049_LEGACY_CRASH_MODES_NOT_YET_SUPPORTED")
@@ -334,9 +335,12 @@ class RealInnoVmAdapter:
                 "config": Path(os.environ["ProgramData"]) / "DirectInternetMethod" /
                           "UserConfig" / "r980-private-settings.txt",
             }
-            self.owner_hashes = self._observe_owner_data()
-            _pin(app / "manifest.json", PRIVATE_157_MANIFEST_SHA)
-            self._verify_installed_prior_pair()
+            if recovery_observation is None:
+                self.owner_hashes = self._observe_owner_data()
+                _pin(app / "manifest.json", PRIVATE_157_MANIFEST_SHA)
+                self._verify_installed_prior_pair()
+            # A fresh worker must not derive the old owner hashes from the
+            # failed target. Bind the validated pending journal first.
             no_links(self.old_setup)
             no_links(self.failed_setup)
         # Exact public old Setup is independently pinned at two read boundaries.
@@ -358,12 +362,46 @@ class RealInnoVmAdapter:
                     _sha(self.gui) == self.new_gui and
                     _sha(self.service) == self.new_service,
                     "R983_NATIVE_STATE_CHANGED_AFTER_CHILD_EXIT")
+            if self.exact_forward:
+                self._verify_failed_forward_pins()
             self.failed_exit = recovery_observation["installer_exit_code"]
             self.after_failure = {
                 key: recovery_observation[key] for key in (
                     "registered_version", "gui_sha256", "service_sha256",
                     "installer_exit_code")
             }
+
+    def bind_recovery_preimage(self, snapshot: bytes, intent: dict) -> None:
+        # Called only by the fresh fixture recovery worker, after existing
+        # coordinator journal and dispatch intent validation. Not an OS grant.
+        require(self.exact_forward and self.after_failure is not None
+                and self.failed_exit == 67 and not self.owner_hashes
+                and intent["old"] == self.old_version
+                and intent["new"] == self.target_version
+                and intent["operation"] == "upgrade"
+                and hashlib.sha256(snapshot).hexdigest() == intent["preimage_sha256"],
+                "R1051_RECOVERY_PREIMAGE_BIND_DENIED")
+        doc = json.loads(snapshot, object_pairs_hook=_unique_pairs)
+        require(type(doc) is dict, "R1051_RECOVERY_PREIMAGE_SCHEMA")
+        hashes = doc.get("owner_data_sha256")
+        require(type(hashes) is dict and set(hashes) == set(self.owner_files)
+                and all(type(value) is str and re.fullmatch(r"[A-F0-9]{64}", value)
+                        for value in hashes.values()),
+                "R1051_RECOVERY_OWNER_HASH_SCHEMA")
+        expected = {"schema": 1, "version": self.old_version,
+                    "gui": self.old_gui_sha, "service": self.old_svc_sha,
+                    "old_setup": self.old_setup_sha,
+                    "selected_native_preimage_sha256": self.baseline_receipt_pin,
+                    "original_uninstaller_pair_sha256": self.prior_pair,
+                    "owner_data_sha256": hashes}
+        require(snapshot == json.dumps(expected, sort_keys=True,
+                                       separators=(",", ":")).encode(),
+                "R1051_RECOVERY_PREIMAGE_IDENTITY_DRIFT")
+        self._verify_prior_pair_assets()
+        self._verify_failed_forward_pins()
+        require(self._observe_owner_data() == hashes,
+                "R1051_RECOVERY_OWNER_DATA_DRIFT")
+        self.owner_hashes = dict(hashes)
 
     def _verify_prior_pair_assets(self) -> None:
         _pin(self.baseline_receipt, self.baseline_receipt_pin)
@@ -560,12 +598,12 @@ class RealInnoVmAdapter:
 
 
 def _validate_crash_observation(observation: dict, identity: str,
-                                cfg: dict) -> dict:
+                                cfg: dict, target_version: str = "1.5.7") -> dict:
     """Test-only durable observation; this is NOT an OS-authenticated receipt."""
     expected = {
         "schema": 1, "intent_sha256": identity,
         "failed_setup_sha": cfg["failed_setup_sha"],
-        "registered_version": "1.5.7",
+        "registered_version": target_version,
         "gui_sha256": cfg["new_gui"],
         "service_sha256": cfg["new_service"],
         "installer_exit_code": 67,
@@ -596,7 +634,7 @@ class CrashAfterApplyAdapter(RealInnoVmAdapter):
             _validate_crash_observation(observation, intent_sha256(intent), {
                 "new_gui": self.new_gui, "new_service": self.new_service,
                 "failed_setup_sha": self.failed_setup_sha,
-            })
+            }, self.target_version)
             atomic_json(self.base / "r983-native-failure.json", observation)
             # Deliberately bypass Python exception handlers and finally
             # blocks, only after the real installer has already exited.
@@ -617,19 +655,20 @@ def _read_crash_dispatch(qa: Path, name: str, expected_pin: str | None = None):
     if expected_pin is not None:
         require(hashlib.sha256(raw).hexdigest() == expected_pin,
                 "R986_DISPATCH_PIN_MISMATCH")
-    payload = json.loads(raw)
+    payload = json.loads(raw, object_pairs_hook=_unique_pairs)
+    target_version = "1.5.8" if _exact_forward_mode() else "1.5.7"
     require(type(payload) is dict and set(payload) ==
             {"platform", "product", "version", "scopes", "pb", "pin",
              "rb", "intent", "sources"} and
             payload["platform"] == "windows-x86_64" and
             payload["product"] == "Direct Internet Method" and
-            payload["version"] == "1.5.7" and
+            payload["version"] == target_version and
             set(payload["sources"]) == {"protected", "user"},
             "R983_CHILD_PLAN_INVALID")
     sources = {}
     for scope, row in payload["sources"].items():
         folder, digest = row
-        require(folder == f"bundle-{scope}-1.5.7",
+        require(folder == f"bundle-{scope}-{target_version}",
                 "R983_CHILD_SOURCE_NAME_DRIFT")
         sources[scope] = (base / folder, digest)
     plan = NativePlan(payload["product"], payload["version"],
@@ -642,11 +681,13 @@ def _read_crash_dispatch(qa: Path, name: str, expected_pin: str | None = None):
     return base, plan, pb, payload["pin"], rb, payload["intent"], sources
 
 
-def _run_crash_child(qa: Path, cfg: dict, name: str) -> int:
+def _run_crash_child(qa: Path, cfg: dict, name: str,
+                     forward_build: dict | None = None) -> int:
     base, plan, pb, pin, rb, intent, sources = _read_crash_dispatch(qa, name)
     adapter = CrashAfterApplyAdapter(qa, base,
         new_gui=cfg["new_gui"], new_service=cfg["new_service"],
-        failed_setup_sha=cfg["failed_setup_sha"])
+        failed_setup_sha=cfg["failed_setup_sha"],
+        forward_build=forward_build)
     core = UniversalFixtureInstaller(base / "managed-journal", plan.platform,
         {"protected": base / "managed-protected", "user": base / "managed-user"},
         adapter)
@@ -656,7 +697,7 @@ def _run_crash_child(qa: Path, cfg: dict, name: str) -> int:
 
 
 def _run_recovery_worker(qa: Path, cfg: dict, name: str,
-                         dispatch_pin: str) -> int:
+                         dispatch_pin: str, forward_build: dict | None = None) -> int:
     # A fresh interpreter reconstructs every transaction argument from disk.
     # The parent pin is fixture integrity only, not OS/publisher authority.
     base, plan, pb, pin, rb, intent, _ = _read_crash_dispatch(
@@ -670,11 +711,12 @@ def _run_recovery_worker(qa: Path, cfg: dict, name: str,
             "R983_CRASH_OBSERVATION_MISSING")
     observation = _validate_crash_observation(
         json.loads(observation_path.read_text(encoding="utf-8")),
-        intent_sha256(intent), cfg)
+        intent_sha256(intent), cfg, plan.version)
     recovery = RealInnoVmAdapter(qa, new_gui=cfg["new_gui"],
                                  new_service=cfg["new_service"],
                                  failed_setup_sha=cfg["failed_setup_sha"],
-                                 recovery_observation=observation)
+                                 recovery_observation=observation,
+                                 forward_build=forward_build)
     roots = {"protected": base / "managed-protected", "user": base / "managed-user"}
     reopened = UniversalFixtureInstaller(base / "managed-journal", plan.platform,
                                         roots, recovery)
@@ -685,17 +727,30 @@ def _run_recovery_worker(qa: Path, cfg: dict, name: str,
             "R983_PERSISTED_INTENT_DRIFT")
     require(reopened._native_complete(pending) is False,
             "R983_UNEXPECTED_NATIVE_COMPLETION_RECEIPT")
+    if recovery.exact_forward:
+        recovery.bind_recovery_preimage(
+            base64.b64decode(pending["preimage_b64"], validate=True), intent)
     result = reopened.recover_broker_bound(ledger, plan, pb, pin, rb)
-    require(result["version"] == "1.5.4" and
+    require(result["version"] == recovery.old_version and
             recovery.old_setup_run and recovery.failed_exit == 67 and
             not reopened.journal.exists() and
             ledger.inspect_fixture()["active_phase"] is None and
             ledger.inspect_fixture()["used_ids"] == 1,
             "R983_RECOVERY_NOT_FINAL")
-    atomic_json(report, {"schema": 1, "worker_pid": os.getpid(),
-                         "dispatch_sha256": dispatch_pin,
-                         "intent_sha256": intent_sha256(intent),
-                         "old_setup_run": True, "after_failure": recovery.after_failure})
+    evidence = {"schema": 1, "worker_pid": os.getpid(),
+                "dispatch_sha256": dispatch_pin,
+                "intent_sha256": intent_sha256(intent),
+                "old_setup_run": True, "after_failure": recovery.after_failure}
+    if recovery.exact_forward:
+        require(recovery.selected_native_restore is True and
+                hashlib.sha256(recovery.snapshot()).hexdigest() == intent["preimage_sha256"],
+                "R1051_WORKER_RESTORED_PREIMAGE_DRIFT")
+        evidence["r1051_exact_forward"] = {
+            "restored_preimage_sha256": intent["preimage_sha256"],
+            "prior_receipt_sha256": recovery.baseline_receipt_pin,
+            "selected_native_pair_restored": True,
+            "native_self_cleanup": recovery.inno_retirement_observation}
+    atomic_json(report, evidence)
     print("R986_FRESH_RECOVERY_PROCESS_CONFIRMED")
     return 0
 
@@ -932,9 +987,11 @@ def _recover_after_child_exit(workspace: Path, qa: Path, cfg: dict,
     require(report.is_file() and not report.is_symlink() and
             0 < report.stat().st_size <= 65536, "R986_RECOVERY_REPORT_MISSING")
     evidence = json.loads(report.read_text(encoding="utf-8"))
-    require(type(evidence) is dict and set(evidence) ==
-            {"schema", "worker_pid", "dispatch_sha256", "intent_sha256",
-             "old_setup_run", "after_failure"} and
+    expected_fields = {"schema", "worker_pid", "dispatch_sha256", "intent_sha256",
+                       "old_setup_run", "after_failure"}
+    if _exact_forward_mode():
+        expected_fields.add("r1051_exact_forward")
+    require(type(evidence) is dict and set(evidence) == expected_fields and
             type(evidence["schema"]) is int and evidence["schema"] == 1 and
             type(evidence["worker_pid"]) is int and evidence["worker_pid"] > 0 and
             evidence["worker_pid"] != os.getpid() and
@@ -944,10 +1001,41 @@ def _recover_after_child_exit(workspace: Path, qa: Path, cfg: dict,
             "R986_RECOVERY_REPORT_INVALID")
     expected = _validate_crash_observation(
         json.loads((base / "r983-native-failure.json").read_text(encoding="utf-8")),
-        intent_sha256(intent), cfg)
+        intent_sha256(intent), cfg, plan.version)
     require(evidence["after_failure"] == {k: expected[k] for k in
             ("registered_version", "gui_sha256", "service_sha256", "installer_exit_code")},
             "R986_RECOVERY_REPORT_OBSERVATION_DRIFT")
+    if _exact_forward_mode():
+        recovered = evidence["r1051_exact_forward"]
+        adapter = fixture.core.adapter
+        require(type(recovered) is dict and set(recovered) == {
+                    "restored_preimage_sha256", "prior_receipt_sha256",
+                    "selected_native_pair_restored", "native_self_cleanup"}
+                and recovered["restored_preimage_sha256"] == intent["preimage_sha256"]
+                and recovered["prior_receipt_sha256"] == adapter.baseline_receipt_pin
+                and recovered["selected_native_pair_restored"] is True
+                and type(recovered["native_self_cleanup"]) is dict
+                and recovered["native_self_cleanup"].get("consecutive_clean_samples") == 2,
+                "R1051_FRESH_WORKER_EVIDENCE_INVALID")
+        require(hashlib.sha256(adapter.snapshot()).hexdigest() == intent["preimage_sha256"],
+                "R1051_PARENT_RESTORED_PREIMAGE_DRIFT")
+        adapter._verify_prior_managed()
+        restore_receipt = adapter.baseline_receipt.parent / "R1049_RESTORED_157_VM_RESULT.json"
+        no_links(restore_receipt)
+        require(restore_receipt.is_file() and restore_receipt.stat().st_size < 65536,
+                "R1051_RESTORE_RECEIPT_MISSING")
+        selected = json.loads(restore_receipt.read_text(encoding="utf-8-sig"),
+                              object_pairs_hook=_unique_pairs)
+        require(selected["source"] == os.environ["GITHUB_SHA"] and
+                selected["status"] == "PASS_R1049_SELECTED_NATIVE_PAIR_RESTORED_VM_ONLY"
+                and selected["originalUninstallerByteRestored"] is True
+                and selected["selectedNativeSnapshotRestored"] is True
+                and selected["selectedAclSddlExact"] is True
+                and not selected["errors"] and selected["nativeFullPreimageAccepted"] is False
+                and selected["productionBrokerAccepted"] is False,
+                "R1051_PARENT_SELECTED_RESTORE_NOT_VERIFIED")
+        adapter.selected_native_restore = True
+        adapter.inno_retirement_observation = recovered["native_self_cleanup"]
     # Independently confirm tombstone, code state and native postflight in
     # main. A second recovery request must fail without repeating Inno.
     replay = subprocess.run(command, cwd=workspace, timeout=30,
@@ -976,7 +1064,7 @@ def main() -> int:
                         ("BUILD_FORWARD.json" if exact_forward else "BUILD_R846.json")).read_text())
     if exact_forward:
         require(build["status"] == "PASS_PRIVATE_FORWARD_ENGINE_BUILD_ONLY" and
-                build["version"] == "1.5.8" and len(sys.argv) == 1,
+                build["version"] == "1.5.8",
                 "R1049_EXACT_FORWARD_BUILD_OR_MODE_INVALID")
     config_file = qa / "R982_RECOVERY_INPUTS.json"
     if config_file.is_symlink() or not config_file.is_file():
@@ -1011,9 +1099,11 @@ def main() -> int:
     if len(sys.argv) != 1:
         require(crash_mode == "true", "R983_CHILD_MODE_DENIED")
         if len(sys.argv) == 3 and sys.argv[1] == "--r983-child":
-            return _run_crash_child(qa, cfg, sys.argv[2])
+            return _run_crash_child(qa, cfg, sys.argv[2],
+                                    build if exact_forward else None)
         if len(sys.argv) == 4 and sys.argv[1] == "--r986-recover":
-            return _run_recovery_worker(qa, cfg, sys.argv[2], sys.argv[3])
+            return _run_recovery_worker(qa, cfg, sys.argv[2], sys.argv[3],
+                                        build if exact_forward else None)
         if len(sys.argv) == 4 and sys.argv[1] == "--r994-register-exit":
             require(registrar_mode == "true",
                     "R994_REGISTRAR_MODE_NOT_REVIEWED")
@@ -1115,6 +1205,10 @@ def main() -> int:
             data["r1049_prior_receipt_sha256"] = adapter.baseline_receipt_pin
             data["r1049_restored_immutable_files"] = 680
             data["r1050_inno_native_self_cleanup"] = adapter.inno_retirement_observation
+            if crash_mode == "true":
+                data["r1051_exact_forward_process_recovery"] = True
+                data["r1051_restored_preimage_sha256"] = recovery_evidence[
+                    "r1051_exact_forward"]["restored_preimage_sha256"]
         if crash_mode == "true":
             data["r983_child_exit"] = 79
             data["r983_reopened_common_broker_recovered"] = True

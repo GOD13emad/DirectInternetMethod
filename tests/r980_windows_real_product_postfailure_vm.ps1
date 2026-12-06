@@ -49,9 +49,9 @@ if($env:R1049_EXACT_PRIVATE_FORWARD -cnotin @('true','false','',$null)){
  throw 'R1049_MODE_INVALID'
 }
 if($exactForward -and (!$CommonBrokerRecovery -or $r984Mode -or $r992Mode -or
-   $r993Mode -or $r994Mode -or $env:R983_CRASH_RECOVERY -ceq 'true' -or
+   $r993Mode -or $r994Mode -or
    [string]::IsNullOrWhiteSpace($env:GH_TOKEN))){
- throw 'R1049_REVIEWED_IMMEDIATE_FORWARD_MODE_ONLY'
+ throw 'R1051_REVIEWED_FORWARD_MODE_ONLY'
 }
 # Do not pass an artifact read token to the compiler/native children.
 $artifactReadToken=$null
@@ -446,6 +446,10 @@ try {
          $result.r986_recovery_replay_denied -eq $true -and
          $result.r986_os_supervisor_accepted -eq $false) 'R986_FRESH_RECOVERY_PROCESS_CONFIRMED'
    $observed['r986FreshRecoveryProcessObserved']=$true
+   if($exactForward){
+    Need ($result.r1051_exact_forward_process_recovery -eq $true -and
+          $result.r1051_restored_preimage_sha256 -cmatch '^[a-f0-9]{64}$') 'R1051_EXACT_FORWARD_PROCESS_RECOVERY'
+   }
    if($r993Mode){
     $ownerSid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     Need ($result.r993_os_scheduled_recovery -eq $true -and

@@ -311,7 +311,9 @@ if(Test-R993OwnedAction $copy $c $script $config){throw 'R993_NO_TRIGGER_ACCEPTE
         import os
         with patch.dict(os.environ, {"R1049_EXACT_PRIVATE_FORWARD": "true"}, clear=True):
             self.assertTrue(vm._exact_forward_mode())
-            for key in ("R983_CRASH_RECOVERY", "R984_NATIVE_PREIMAGE",
+            with patch.dict(os.environ, {"R983_CRASH_RECOVERY": "true"}):
+                self.assertTrue(vm._exact_forward_mode())
+            for key in ("R984_NATIVE_PREIMAGE",
                         "R992_PROTECTED_RECOVERY_MEDIA", "R993_OS_SCHEDULED_RECOVERY",
                         "R994_REGISTRAR_EXIT"):
                 with patch.dict(os.environ, {key: "true"}):
@@ -437,6 +439,96 @@ if(Test-R993OwnedAction $copy $c $script $config){throw 'R993_NO_TRIGGER_ACCEPTE
                 with self.assertRaisesRegex(EngineError,"R1050_UNINSTALL_MEMBER_NOT_FILE"):
                     vm._wait_inno_pair_retired(app,seconds=1,interval=0.01)
             self.assertEqual(owner.read_bytes(),b"keep")
+
+    def test_r1051_fresh_worker_binds_only_original_journal_preimage(self):
+        import hashlib
+        import json
+        import tempfile
+        from unittest.mock import patch
+        from tests import r982_windows_real_native_compensation_vm as vm
+        from installer_engine.engine import EngineError
+        with tempfile.TemporaryDirectory() as td:
+            a = object.__new__(vm.RealInnoVmAdapter)
+            a.exact_forward = True
+            a.after_failure = {"registered_version":"1.5.8"}
+            a.failed_exit = 67
+            a.old_version, a.target_version = "1.5.7", "1.5.8"
+            a.old_gui_sha, a.old_svc_sha, a.old_setup_sha = "A"*64,"B"*64,"C"*64
+            a.baseline_receipt_pin = "D"*64
+            a.prior_pair = {"unins000.exe":"E"*64,"unins000.dat":"F"*64}
+            owner = Path(td)/"provider.json"
+            owner.write_bytes(b"original owner bytes")
+            a.owner_files = {"provider":owner}
+            a.owner_hashes = {}
+            doc = {"schema":1,"version":a.old_version,"gui":a.old_gui_sha,
+                   "service":a.old_svc_sha,"old_setup":a.old_setup_sha,
+                   "selected_native_preimage_sha256":a.baseline_receipt_pin,
+                   "original_uninstaller_pair_sha256":a.prior_pair,
+                   "owner_data_sha256":{"provider":vm._sha(owner)}}
+            def pack(d):
+                raw=json.dumps(d,sort_keys=True,separators=(",",":")).encode()
+                return raw, {"old":"1.5.7","new":"1.5.8","operation":"upgrade",
+                             "preimage_sha256":hashlib.sha256(raw).hexdigest()}
+            raw,intent=pack(doc)
+            with patch.object(a,"_verify_prior_pair_assets") as pair, patch.object(
+                    a,"_verify_failed_forward_pins") as target:
+                with self.assertRaisesRegex(EngineError,"R1051_RECOVERY_PREIMAGE_BIND_DENIED"):
+                    a.bind_recovery_preimage(raw+b" ",intent)
+                wrong,wrong_intent=pack(dict(doc,version="1.5.8"))
+                with self.assertRaisesRegex(EngineError,"R1051_RECOVERY_PREIMAGE_IDENTITY_DRIFT"):
+                    a.bind_recovery_preimage(wrong,wrong_intent)
+                wrong,wrong_intent=pack(dict(doc,selected_native_preimage_sha256="0"*64))
+                with self.assertRaisesRegex(EngineError,"R1051_RECOVERY_PREIMAGE_IDENTITY_DRIFT"):
+                    a.bind_recovery_preimage(wrong,wrong_intent)
+                pair.assert_not_called()
+                target.assert_not_called()
+                owner.write_bytes(b"changed by failed target")
+                with self.assertRaisesRegex(EngineError,"R1051_RECOVERY_OWNER_DATA_DRIFT"):
+                    a.bind_recovery_preimage(raw,intent)
+                self.assertEqual(a.owner_hashes,{})
+                owner.write_bytes(b"original owner bytes")
+                a.bind_recovery_preimage(raw,intent)
+                self.assertEqual(a.owner_hashes,doc["owner_data_sha256"])
+                with self.assertRaisesRegex(EngineError,"R1051_RECOVERY_PREIMAGE_BIND_DENIED"):
+                    a.bind_recovery_preimage(raw,intent)
+
+    def test_r1051_crash_dispatch_observation_use_exact_target(self):
+        import hashlib
+        import json
+        import os
+        import tempfile
+        from unittest.mock import patch
+        from tests import r982_windows_real_native_compensation_vm as vm
+        from installer_engine.engine import EngineError
+        cfg={"new_gui":"B"*64,"new_service":"C"*64,"failed_setup_sha":"D"*64}
+        observation={"schema":1,"intent_sha256":"a"*64,"failed_setup_sha":cfg["failed_setup_sha"],
+                     "registered_version":"1.5.8","gui_sha256":cfg["new_gui"],
+                     "service_sha256":cfg["new_service"],"installer_exit_code":67}
+        self.assertEqual(vm._validate_crash_observation(observation,"a"*64,cfg,"1.5.8"),observation)
+        with self.assertRaisesRegex(EngineError,"R983_CRASH_OBSERVATION_INVALID"):
+            vm._validate_crash_observation(observation,"a"*64,cfg)
+        with tempfile.TemporaryDirectory() as td, patch.dict(os.environ,
+                {"R1049_EXACT_PRIVATE_FORWARD":"true","R983_CRASH_RECOVERY":"true"},clear=True):
+            qa=Path(td)
+            base=qa/"dim-universal-r1051"
+            base.mkdir()
+            policy=b"{}"
+            payload={"platform":"windows-x86_64","product":"Direct Internet Method","version":"1.5.8",
+                     "scopes":[],"pb":policy.hex(),"rb":"7b7d","pin":hashlib.sha256(policy).hexdigest(),
+                     "intent":{},"sources":{name:[f"bundle-{name}-1.5.8","a"*64]
+                                          for name in ("protected","user")}}
+            path=base/"r983-dispatch.json"
+            path.write_text(json.dumps(payload),encoding="utf-8")
+            self.assertEqual(vm._read_crash_dispatch(qa,base.name)[1].version,"1.5.8")
+            payload["sources"]["user"][0]="bundle-user-1.5.7"
+            path.write_text(json.dumps(payload),encoding="utf-8")
+            with self.assertRaisesRegex(EngineError,"R983_CHILD_SOURCE_NAME_DRIFT"):
+                vm._read_crash_dispatch(qa,base.name)
+        src=VM.read_text("utf-8")
+        self.assertLess(src.index("recovery.bind_recovery_preimage("),
+                        src.index("result = reopened.recover_broker_bound"))
+        self.assertIn("R1051_PARENT_RESTORED_PREIMAGE_DRIFT",src)
+        self.assertIn("R1051_EXACT_FORWARD_PROCESS_RECOVERY",R980.read_text("utf-8-sig"))
 
     def test_explicit_hosted_exact_source_dispatch_only(self):
         s=CI.read_text("utf-8")
