@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       forward_engine_native:
-        description: 'Also run actual forward install/upgrade/uninstall/rollback in the disposable hosted VM'
+        description: 'Run actual forward native lifecycle; with attestation, consume the signed build in a separate VM'
         required: false
         type: boolean
         default: false
@@ -1021,11 +1021,12 @@ jobs:
           name: windows-forward-engine-v158-build-only-${{ github.run_id }}
           path: |
             delivery/DirectInternetMethod_1.5.8_Windows_Setup.exe
+            windows/manifest.json
             ${{ runner.temp }}/DIM_FORWARD_ENGINE_NATIVE/BUILD_FORWARD.json
           if-no-files-found: error
           retention-days: 7
       - name: Validate the exact built candidate native lifecycle from original private 1.5.7
-        if: inputs.forward_engine_native
+        if: inputs.forward_engine_native && !inputs.forward_engine_attestation
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1033,7 +1034,7 @@ jobs:
           & pwsh -NoProfile -NonInteractive -File tests/r846_windows_native_rollback.ps1 -ForwardVersion 1.5.8 -ExactPrivateBaseline
           if($LASTEXITCODE -ne 0){throw 'FORWARD_ENGINE_NATIVE_LIFECYCLE_FAILED'}
       - name: Retain native lifecycle receipt
-        if: always() && inputs.forward_engine_native
+        if: always() && inputs.forward_engine_native && !inputs.forward_engine_attestation
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: windows-forward-engine-v158-native-${{ github.run_id }}
@@ -1043,9 +1044,12 @@ jobs:
 
   windows-forward-engine-provenance:
     name: windows-forward-engine-provenance
+    outputs:
+      subject-digest: ${{ steps.bind.outputs.subject_digest }}
+      manifest-sha: ${{ steps.bind.outputs.manifest_sha }}
     # Deliberately separate from build execution: no repository checkout, no
     # native installer execution, no release or package write permissions.
-    if: github.repository == 'GOD13emad/DirectInternetMethod' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/feature/universal-install-engine' && inputs.forward_engine_attestation && !inputs.forward_engine_native && inputs.forward_engine_candidate_sha == github.sha
+    if: github.repository == 'GOD13emad/DirectInternetMethod' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/feature/universal-install-engine' && inputs.forward_engine_attestation && inputs.forward_engine_candidate_sha == github.sha
     needs: windows-forward-engine-build
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -1119,13 +1123,15 @@ jobs:
               if node.is_dir():
                   continue
               require(node.is_file() and node.name not in files
-                      and node.name in ("DirectInternetMethod_1.5.8_Windows_Setup.exe", "BUILD_FORWARD.json"),
+                      and node.name in ("DirectInternetMethod_1.5.8_Windows_Setup.exe", "BUILD_FORWARD.json", "manifest.json"),
                       "R1058_ARTIFACT_MEMBER_SCOPE")
               files[node.name] = node
-          require(len(files) == 2, "R1058_ARTIFACT_MEMBER_COUNT")
+          require(len(files) == 3, "R1058_ARTIFACT_MEMBER_COUNT")
           setup = files["DirectInternetMethod_1.5.8_Windows_Setup.exe"]
           receipt = files["BUILD_FORWARD.json"]
+          manifest = files["manifest.json"]
           require(0 < receipt.stat().st_size <= 65536
+                  and 0 < manifest.stat().st_size <= 1048576
                   and 50_000_000 <= setup.stat().st_size <= 250_000_000,
                   "R1058_ARTIFACT_SIZE")
           r = json.loads(receipt.read_bytes(), object_pairs_hook=unique)
@@ -1137,9 +1143,17 @@ jobs:
                   and r["installerBytes"] == setup.stat().st_size
                   and r["installerSha"] == sha.upper(),
                   "R1058_BUILD_RECEIPT_MISMATCH")
+          mb = manifest.read_bytes()
+          manifest_sha = hashlib.sha256(mb).hexdigest()
+          m = json.loads(mb, object_pairs_hook=unique)
+          require(r["manifestSha"] == manifest_sha.upper()
+                  and m["version"] == r["version"] and type(m["files"]) is list
+                  and len(m["files"]) == r["manifestCount"],
+                  "R1059_BUILD_MANIFEST_MISMATCH")
           with open(e["GITHUB_OUTPUT"], "a") as out:
               print("subject_digest=sha256:" + sha, file=out)
               print("setup_path=" + str(setup), file=out)
+              print("manifest_sha=" + manifest_sha, file=out)
           print("R1058_BOUND_EXACT_BUILD_SHA256=" + sha)
           PY
       - name: Attest only the verified forward Setup digest
@@ -1156,6 +1170,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SETUP: ${{ steps.bind.outputs.setup_path }}
           SUBJECT_DIGEST: ${{ steps.bind.outputs.subject_digest }}
+          MANIFEST_SHA: ${{ steps.bind.outputs.manifest_sha }}
           BUNDLE: ${{ steps.attest.outputs.bundle-path }}
         run: |
           set -euo pipefail
@@ -1186,7 +1201,8 @@ jobs:
           if digest != e["SUBJECT_DIGEST"]:
               raise SystemExit("R1058_POSTFLIGHT_SUBJECT_DRIFT")
           receipt = dict(schema=1, source=e["GITHUB_SHA"], run=e["GITHUB_RUN_ID"],
-                         subject_digest=digest, verification="PASS_GITHUB_BUILD_PROVENANCE_ONLY",
+                         subject_digest=digest, manifest_sha256=e["MANIFEST_SHA"],
+                         verification="PASS_GITHUB_BUILD_PROVENANCE_ONLY",
                          wrong_source_denied=True, wrong_workflow_denied=True, wrong_subject_denied=True,
                          native_production_broker_accepted=False, native_full_preimage_accepted=False,
                          publisher_owner_policy_accepted=False, public_release_accepted=False)
@@ -1199,6 +1215,63 @@ jobs:
           path: ${{ runner.temp }}/R1058_PROVENANCE.json
           if-no-files-found: error
           retention-days: 14
+
+  windows-forward-engine-attested-native:
+    name: windows-forward-engine-attested-native
+    # One immutable artifact: consume verified bytes only after provenance job.
+    if: github.repository == 'GOD13emad/DirectInternetMethod' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/feature/universal-install-engine' && inputs.forward_engine_attestation && inputs.forward_engine_native && inputs.forward_engine_candidate_sha == github.sha
+    needs: [windows-forward-engine-build, windows-forward-engine-provenance]
+    runs-on: windows-2025
+    timeout-minutes: 65
+    permissions:
+      contents: read
+      actions: read
+      attestations: read
+    env:
+      R951_EXPECTED_SHA: ${{ inputs.forward_engine_candidate_sha }}
+      PYTHONDONTWRITEBYTECODE: '1'
+      R1059_ARCHIVE_ID: ${{ needs.windows-forward-engine-build.outputs.archive-id }}
+      R1059_ARCHIVE_DIGEST: ${{ needs.windows-forward-engine-build.outputs.archive-digest }}
+      R1059_ATTESTED_SUBJECT: ${{ needs.windows-forward-engine-provenance.outputs.subject-digest }}
+      R1059_ATTESTED_MANIFEST_SHA: ${{ needs.windows-forward-engine-provenance.outputs.manifest-sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.11'
+      - name: Require exact immutable artifact outputs
+        shell: pwsh
+        run: |
+          if($env:R1059_ARCHIVE_ID -cnotmatch '^[0-9]+$' -or
+             $env:R1059_ARCHIVE_DIGEST -cnotmatch '^[a-f0-9]{64}$' -or
+             $env:R1059_ATTESTED_SUBJECT -cnotmatch '^sha256:[a-f0-9]{64}$' -or
+             $env:R1059_ATTESTED_MANIFEST_SHA -cnotmatch '^[a-f0-9]{64}$' -or
+             (Test-Path -LiteralPath (Join-Path $env:RUNNER_TEMP 'DIM_FORWARD_ENGINE_NATIVE'))){
+            throw 'R1059_FRESH_ATTESTED_ARTIFACT_REQUIRED'
+          }
+      - name: Download the SAME exact attested build artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.windows-forward-engine-build.outputs.archive-id }}
+          path: ${{ runner.temp }}/DIM_FORWARD_ENGINE_NATIVE
+          digest-mismatch: error
+      - name: Verify via independent API lookup and run existing exact native lifecycle
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          & pwsh -NoProfile -NonInteractive -File tests/r846_windows_native_rollback.ps1 -ForwardVersion 1.5.8 -ExactPrivateBaseline -AttestedForwardArtifact
+          if($LASTEXITCODE -ne 0){throw 'R1059_ATTESTED_NATIVE_LIFECYCLE_FAILED'}
+      - name: Retain attested native lifecycle receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-forward-engine-v158-native-${{ github.run_id }}
+          path: ${{ runner.temp }}/DIM_FORWARD_ENGINE_NATIVE/NATIVE_FORWARD.json
+          if-no-files-found: warn
+          retention-days: 7
 
   windows-r980-real-postinstall-failure:
     name: windows-r980-real-product-postfailure-ephemeral

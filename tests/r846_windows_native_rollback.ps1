@@ -1,7 +1,8 @@
 [CmdletBinding()]
-param([string]$ForwardVersion='', [switch]$ExactPrivateBaseline)
+param([string]$ForwardVersion='', [switch]$ExactPrivateBaseline, [switch]$AttestedForwardArtifact)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
+if($env:CI -ne 'true' -or $env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_REPOSITORY -cne 'GOD13emad/DirectInternetMethod'){throw 'R846_HOSTED_VM_ONLY'}
 $Root=$env:GITHUB_WORKSPACE
 $forward=-not [string]::IsNullOrEmpty($ForwardVersion)
 $targetVersion='1.5.7'
@@ -16,6 +17,7 @@ $Build=Join-Path $Dir $(if($forward){'BUILD_FORWARD.json'}else{'BUILD_R846.json'
 $Result=Join-Path $Dir $(if($forward){'NATIVE_FORWARD.json'}else{'NATIVE_R846.json'})
 $Old=Join-Path $Dir 'DirectInternetMethod_1.5.4_Windows_Setup.exe'
 $New=Join-Path $Root "delivery\DirectInternetMethod_${targetVersion}_Windows_Setup.exe"
+$SourceManifest=Join-Path $Root 'windows/manifest.json'
 $App=Join-Path $env:LOCALAPPDATA 'Programs\DirectInternetMethod'
 $Priv=Join-Path $env:ProgramFiles 'DirectInternetMethod\Privileged'
 $Config=Join-Path $env:ProgramData 'DirectInternetMethod\UserConfig\custom-hosts.txt'
@@ -32,7 +34,6 @@ $baselineSha=$PublicSha
 $baselineGui=$PublicGui
 $baselineSvc=$PublicSvc
 $baselineManifestSha=$null
-if($env:CI -ne 'true' -or $env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_REPOSITORY -cne 'GOD13emad/DirectInternetMethod'){throw 'R846_HOSTED_VM_ONLY'}
 # Preserve the original historical hosted route. The current universal
 # engine branch may use this same pipeline ONLY via an explicit exact-SHA
 # dispatch on a GitHub-hosted disposable runner, never from a PR or local host.
@@ -44,6 +45,53 @@ if(!$admin.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){thr
 if($ExactPrivateBaseline -and (!$forward -or !$reviewedCandidate -or
    [string]::IsNullOrWhiteSpace($env:GH_TOKEN))){
  throw 'R1048_EXACT_BASELINE_REQUIRES_REVIEWED_FORWARD_VM'
+}
+if($AttestedForwardArtifact){
+ # Attestation and archive identity are required BEFORE any native effect.
+ # Read the downloaded tree directly: never rebuild or overwrite the checked-in manifest.
+ if(!$forward -or !$ExactPrivateBaseline -or !$reviewedCandidate -or
+    $env:R1059_ARCHIVE_ID -cnotmatch '^[0-9]+$' -or
+    $env:R1059_ARCHIVE_DIGEST -cnotmatch '^[a-f0-9]{64}$' -or
+    $env:R1059_ATTESTED_SUBJECT -cnotmatch '^sha256:[a-f0-9]{64}$' -or
+    $env:R1059_ATTESTED_MANIFEST_SHA -cnotmatch '^[a-f0-9]{64}$' -or
+    [string]::IsNullOrWhiteSpace($env:GH_TOKEN)){
+  throw 'R1059_EXACT_REVIEWED_ATTESTED_VM_ONLY'
+ }
+ $metaRaw=& gh api ('repos/GOD13emad/DirectInternetMethod/actions/artifacts/'+$env:R1059_ARCHIVE_ID)
+ if($LASTEXITCODE -ne 0){throw 'R1059_ARTIFACT_API'}
+ $meta=($metaRaw|Out-String)|ConvertFrom-Json
+ if([string]$meta.id -cne $env:R1059_ARCHIVE_ID -or $meta.expired -or
+    $meta.name -cne ('windows-forward-engine-v158-build-only-'+$env:GITHUB_RUN_ID) -or
+    [string]$meta.workflow_run.id -cne $env:GITHUB_RUN_ID -or
+    $meta.workflow_run.head_sha -cne $env:GITHUB_SHA -or
+    $meta.digest -cne ('sha256:'+$env:R1059_ARCHIVE_DIGEST)){
+  throw 'R1059_ARTIFACT_IDENTITY_DRIFT'
+ }
+ $rootItem=Get-Item -LiteralPath $Dir -Force
+ if(!$rootItem.PSIsContainer -or ($rootItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw 'R1059_UNSAFE_ARTIFACT_ROOT'}
+ $members=@{}
+ $queue=[Collections.Generic.Queue[string]]::new()
+ $queue.Enqueue($Dir)
+ $nodes=0
+ while($queue.Count -gt 0){
+  foreach($node in (Get-ChildItem -LiteralPath $queue.Dequeue() -Force)){
+   $nodes++
+   if($nodes -gt 32 -or ($node.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
+      $node.Name -cnotmatch '^[a-zA-Z0-9_.-]+$'){throw 'R1059_UNSAFE_ARTIFACT_TREE'}
+   if($node.PSIsContainer){$queue.Enqueue($node.FullName);continue}
+   if($node.Name -cnotin @('DirectInternetMethod_1.5.8_Windows_Setup.exe','BUILD_FORWARD.json','manifest.json') -or
+      $members.ContainsKey($node.Name)){throw 'R1059_ARTIFACT_MEMBER_SCOPE'}
+   $members[$node.Name]=$node
+  }
+ }
+ if($members.Count -ne 3){throw 'R1059_ARTIFACT_MEMBER_COUNT'}
+ $New=$members['DirectInternetMethod_1.5.8_Windows_Setup.exe'].FullName
+ $Build=$members['BUILD_FORWARD.json'].FullName
+ $SourceManifest=$members['manifest.json'].FullName
+ if($members['BUILD_FORWARD.json'].Length -le 0 -or $members['BUILD_FORWARD.json'].Length -gt 65536 -or
+    $members['manifest.json'].Length -le 0 -or $members['manifest.json'].Length -gt 1048576 -or
+    $members['DirectInternetMethod_1.5.8_Windows_Setup.exe'].Length -lt 50000000 -or
+    $members['DirectInternetMethod_1.5.8_Windows_Setup.exe'].Length -gt 250000000){throw 'R1059_ARTIFACT_MEMBER_SIZE'}
 }
 if(!(Test-Path $Build) -or (Test-Path $Result) -or (Test-Path $Old)){throw 'R846_UNSAFE_REPLAY_OR_MISSING_BUILD'}
 $build=Get-Content $Build -Raw |ConvertFrom-Json
@@ -64,6 +112,21 @@ if($forward){
  $acceptedStatus='PASS_HOSTED_FORWARD_NATIVE_LIFECYCLE_ONLY'
 }
 if((Get-FileHash $New -Algorithm SHA256).Hash -cne $build.installerSha){throw 'R846_RC1_INSTALLER_SHA'}
+if($AttestedForwardArtifact){
+ $manifestHash=(Get-FileHash -LiteralPath $SourceManifest -Algorithm SHA256).Hash
+ $manifest=Get-Content -LiteralPath $SourceManifest -Raw|ConvertFrom-Json
+ if($build.installerBytes -ne (Get-Item -LiteralPath $New).Length -or
+    ('sha256:'+$build.installerSha.ToLowerInvariant()) -cne $env:R1059_ATTESTED_SUBJECT -or
+    $manifestHash -cne $build.manifestSha -or
+    $manifestHash.ToLowerInvariant() -cne $env:R1059_ATTESTED_MANIFEST_SHA -or
+    $manifest.version -cne $targetVersion -or @($manifest.files).Count -ne $managedCount){
+  throw 'R1059_SIGNED_BUILD_OR_MANIFEST_DRIFT'
+ }
+ # Fetch the signed attestation via repository API, not the issuing job's receipt.
+ & gh attestation verify $New --repo GOD13emad/DirectInternetMethod --signer-workflow GOD13emad/DirectInternetMethod/.github/workflows/ci.yml --source-ref refs/heads/feature/universal-install-engine --source-digest $env:GITHUB_SHA --signer-digest $env:GITHUB_SHA --deny-self-hosted-runners
+ if($LASTEXITCODE -ne 0){throw 'R1059_INDEPENDENT_GITHUB_ATTESTATION_REQUIRED'}
+ if((Get-FileHash -LiteralPath $New -Algorithm SHA256).Hash -cne $build.installerSha){throw 'R1059_VERIFIED_SETUP_DRIFT'}
+}
 $report=[ordered]@{schema=1;revision='R846';status='FAIL_UNPROVEN';source=$env:GITHUB_SHA;
  runner='github-hosted-windows-2025';privateInstallerSha=$build.installerSha;
  publishedStableSha=$PublicSha;noReboot=$true;noPhysicalMachines=$true;
@@ -116,6 +179,12 @@ try {
  Require (!(Test-Path $Key) -and !(Test-Path $App) -and !(Test-Path $Priv)) 'CLEAN_DISPOSABLE_VM'
  $before=Network
  $report.networkBefore=$before
+ if($AttestedForwardArtifact){
+  $report['attestedCandidate']=[ordered]@{artifactId=$env:R1059_ARCHIVE_ID;archiveSha=$env:R1059_ARCHIVE_DIGEST;
+    source=$env:GITHUB_SHA;setupSha=$build.installerSha;manifestSha=$build.manifestSha;
+    githubBuildProvenanceVerified=$true;publisherOwnerPolicyAccepted=$false;productionBrokerAccepted=$false}
+  Require $true 'R1059_VERIFIED_ATTESTED_BUILD_BEFORE_NATIVE_INSTALL'
+ }
  if($ExactPrivateBaseline){
   # Reuse R1047's existing exact historic artifact resolver, host guards,
   # pinned installer and actual native attestation; do not rebuild old media.
@@ -233,7 +302,7 @@ try {
    # common engine's FULL 64-hex native request ID using a held Win32 handle.
    # This is read-only evidence, NOT a complete preimage or OS authorization.
    $correlationArgs=@('-B','-m','tools.native_fixtures.windows.RunCommonInnoReceiptCorrelation',
-       '--manifest',(Join-Path $Root 'windows/manifest.json'),
+       '--manifest',$SourceManifest,
        '--manifest-sha',$build.manifestSha,'--receipt',$receipt,
        '--transaction-id',$txn,'--installer-sha',$build.installerSha,
        '--baseline-service-sha',$baselineSvc,'--target-version',$targetVersion,'--baseline-version',$baselineVersion)
@@ -454,7 +523,7 @@ try {
  if($reviewedCandidate){
   # Reuse the shared engine's native read-only observer against the actual
   # Inno-installed flat roots, not synthetic current/previous directories.
-  $observed= & python -B -c 'import json,sys; from installer_engine.native_readiness import windows_flat_native_postflight; print(json.dumps(windows_flat_native_postflight(*sys.argv[1:])))' (Join-Path $Root 'windows\manifest.json') $build.manifestSha $App $Priv
+  $observed= & python -B -c 'import json,sys; from installer_engine.native_readiness import windows_flat_native_postflight; print(json.dumps(windows_flat_native_postflight(*sys.argv[1:])))' $SourceManifest $build.manifestSha $App $Priv
   Require ($LASTEXITCODE -eq 0) 'R952_SHARED_NATIVE_POSTFLIGHT_EXIT'
   $native=$observed|ConvertFrom-Json
   Require ($native.status -ceq 'R952_WINDOWS_FLAT_NATIVE_READONLY' -and $native.verified_immutable_files.privileged -eq $protectedCount -and $native.verified_immutable_files.user -eq 6 -and @($native.mutable_owner_members_not_hashed_to_source).Count -eq 1 -and !$native.native_installation_accepted) 'R952_SHARED_NATIVE_IMMUTABLE_680_AND_SCM'

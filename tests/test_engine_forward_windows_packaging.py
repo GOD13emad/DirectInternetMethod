@@ -102,9 +102,9 @@ class ForwardBuildProvenance(unittest.TestCase):
         from unittest.mock import patch
         ci=(ROOT/".github/workflows/ci.yml").read_text("utf-8-sig")
         job=ci.split("  windows-forward-engine-provenance:\n",1)[1].split(
-            "  windows-r980-real-postinstall-failure:\n",1)[0]
+            "  windows-forward-engine-attested-native:\n",1)[0]
         self.assertIn("needs: windows-forward-engine-build",job)
-        self.assertIn("inputs.forward_engine_attestation && !inputs.forward_engine_native",job)
+        self.assertIn("inputs.forward_engine_attestation && inputs.forward_engine_candidate_sha == github.sha",job)
         self.assertNotIn("actions/checkout@",job)
         self.assertNotIn("contents: write",job)
         self.assertNotIn("packages: write",job)
@@ -132,10 +132,14 @@ class ForwardBuildProvenance(unittest.TestCase):
             with setup.open("rb") as f:
                 digest=hashlib.file_digest(f,"sha256").hexdigest()
             receipt=folder/"BUILD_FORWARD.json"
+            manifest=folder/"manifest.json"
+            mb=json.dumps({"version":"1.5.8","files":[{"file":"fixture"}]}).encode()
+            manifest.write_bytes(mb)
+            manifest_sha=hashlib.sha256(mb).hexdigest()
             source="a"*40
             build=dict(head=source,version="1.5.8",status="PASS_PRIVATE_FORWARD_ENGINE_BUILD_ONLY",
                        unsigned=True,publicReleaseUnchanged=True,installerBytes=setup.stat().st_size,
-                       installerSha=digest.upper())
+                       installerSha=digest.upper(),manifestSha=manifest_sha.upper(),manifestCount=1)
             receipt.write_text(json.dumps(build))
             output=root/"github-output"
             env=dict(GITHUB_REPOSITORY="GOD13emad/DirectInternetMethod",
@@ -150,6 +154,7 @@ class ForwardBuildProvenance(unittest.TestCase):
                     exec(code,{})
             run()
             self.assertIn("subject_digest=sha256:"+digest,output.read_text())
+            self.assertIn("manifest_sha="+manifest_sha,output.read_text())
             output.unlink()
             artifact["digest"]="sha256:"+"c"*64
             with self.assertRaisesRegex(SystemExit,"R1058_ARTIFACT_IDENTITY_DRIFT"):
@@ -161,6 +166,11 @@ class ForwardBuildProvenance(unittest.TestCase):
                 run()
             self.assertFalse(output.exists())
             receipt.write_text(json.dumps(build))
+            manifest.write_bytes(mb+b" ")
+            with self.assertRaisesRegex(SystemExit,"R1059_BUILD_MANIFEST_MISMATCH"):
+                run()
+            self.assertFalse(output.exists())
+            manifest.write_bytes(mb)
             extra=folder/"unexpected.py"
             extra.write_bytes(b"not authorized")
             with self.assertRaisesRegex(SystemExit,"R1058_ARTIFACT_MEMBER_SCOPE"):
@@ -171,6 +181,34 @@ class ForwardBuildProvenance(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit,"R1058_BUILD_RECEIPT_MISMATCH"):
                 run()
             self.assertFalse(output.exists())
+
+
+    def test_attested_native_consumer_never_rebuilds_or_uses_checkout_manifest(self):
+        ci=(ROOT/".github/workflows/ci.yml").read_text("utf-8-sig")
+        build=ci.split("  windows-forward-engine-build:\n",1)[1].split(
+            "  windows-forward-engine-provenance:\n",1)[0]
+        consumer=ci.split("  windows-forward-engine-attested-native:\n",1)[1].split(
+            "  windows-r980-real-postinstall-failure:\n",1)[0]
+        self.assertIn("inputs.forward_engine_native && !inputs.forward_engine_attestation",build)
+        self.assertIn("windows/manifest.json",build)
+        self.assertIn("needs: [windows-forward-engine-build, windows-forward-engine-provenance]",consumer)
+        self.assertIn("artifact-ids:",consumer)
+        self.assertIn("digest-mismatch: error",consumer)
+        self.assertIn("attestations: read",consumer)
+        self.assertNotIn("id-token: write",consumer)
+        self.assertNotIn("attestations: write",consumer)
+        self.assertNotIn("r846_windows_candidate_hosted_build.ps1",consumer)
+        self.assertIn("-ExactPrivateBaseline -AttestedForwardArtifact",consumer)
+        src=(ROOT/"tests/r846_windows_native_rollback.ps1").read_text("utf-8-sig")
+        for marker in ("R1059_EXACT_REVIEWED_ATTESTED_VM_ONLY","R1059_ARTIFACT_IDENTITY_DRIFT",
+                       "R1059_SIGNED_BUILD_OR_MANIFEST_DRIFT","R1059_INDEPENDENT_GITHUB_ATTESTATION_REQUIRED",
+                       "--signer-digest $env:GITHUB_SHA","R1059_VERIFIED_ATTESTED_BUILD_BEFORE_NATIVE_INSTALL",
+                       "publisherOwnerPolicyAccepted=$false"):
+            self.assertIn(marker,src)
+        self.assertLess(src.index("gh attestation verify"),src.index("-BaselineOnly"))
+        self.assertLess(src.index("R1059_VERIFIED_SETUP_DRIFT"),src.index("-BaselineOnly"))
+        self.assertIn("'--manifest',$SourceManifest",src)
+        self.assertIn("$SourceManifest $build.manifestSha $App $Priv",src)
 
 
 if __name__ == "__main__":
