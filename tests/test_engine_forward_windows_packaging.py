@@ -188,7 +188,7 @@ class ForwardBuildProvenance(unittest.TestCase):
         build=ci.split("  windows-forward-engine-build:\n",1)[1].split(
             "  windows-forward-engine-provenance:\n",1)[0]
         consumer=ci.split("  windows-forward-engine-attested-native:\n",1)[1].split(
-            "  windows-r980-real-postinstall-failure:\n",1)[0]
+            "  windows-forward-offline-provenance:\n",1)[0]
         self.assertIn("inputs.forward_engine_native && !inputs.forward_engine_attestation",build)
         self.assertIn("windows/manifest.json",build)
         self.assertIn("needs: [windows-forward-engine-build, windows-forward-engine-provenance]",consumer)
@@ -209,6 +209,68 @@ class ForwardBuildProvenance(unittest.TestCase):
         self.assertLess(src.index("R1059_VERIFIED_SETUP_DRIFT"),src.index("-BaselineOnly"))
         self.assertIn("'--manifest',$SourceManifest",src)
         self.assertIn("$SourceManifest $build.manifestSha $App $Priv",src)
+
+
+    def test_offline_consumer_reuses_approved_artifact_and_requires_actual_network_isolation(self):
+        import os
+        import re
+        import textwrap
+        from unittest.mock import patch
+        ci=(ROOT/".github/workflows/ci.yml").read_text("utf-8-sig")
+        job=ci.split("  windows-forward-offline-provenance:\n",1)[1].split(
+            "  windows-r980-real-postinstall-failure:\n",1)[0]
+        self.assertIn("inputs.offline_provenance_candidate_sha == github.sha",job)
+        self.assertIn("inputs.forward_engine_candidate_sha == ''",job)
+        for forbidden in ("actions/checkout@", "id-token: write", "attestations: write",
+                          "contents: write", "r846_windows_candidate_hosted_build.ps1"):
+            self.assertNotIn(forbidden,job)
+        for marker in ("attestations: read","digest-mismatch: error",
+                       "gh attestation trusted-root > trusted_root.jsonl",
+                       "gh attestation download","unshare --net --setgid",
+                       "/usr/bin/env -i","/proc/self/ns/net",
+                       "/proc/net/route","--custom-trusted-root",
+                       "--bundle","--signer-digest","--deny-self-hosted-runners",
+                       "R1060_WRONG_SOURCE_ACCEPTED","R1060_WRONG_SUBJECT_ACCEPTED",
+                       "owner_trust_root_provisioned=False"):
+            self.assertIn(marker,job)
+        code=re.search(r"python3 -I -S -B - <<'PY'\n(.*?)\n          PY",job,re.S).group(1)
+        code=compile(textwrap.dedent(code),"R1060 approved artifact identity","exec")
+        repo="GOD13emad/DirectInternetMethod"
+        env=dict(GITHUB_REPOSITORY=repo,RUNNER_ENVIRONMENT="github-hosted",
+                 APPROVED_RUN="42",APPROVED_ARTIFACT="12",APPROVED_SOURCE="a"*40,
+                 APPROVED_ARCHIVE="b"*64,APPROVED_SUBJECT="c"*64)
+        run=dict(id=42,head_sha="a"*40,head_branch="feature/universal-install-engine",
+                 path=".github/workflows/ci.yml",event="workflow_dispatch",status="completed",
+                 conclusion="success",repository={"full_name":repo},head_repository={"full_name":repo})
+        jobs={"jobs":[{"name":n,"conclusion":"success"} for n in (
+            "windows-forward-engine-candidate","windows-forward-engine-provenance",
+            "windows-forward-engine-attested-native")]}
+        artifact=dict(id=12,expired=False,name="windows-forward-engine-v158-build-only-42",
+                      workflow_run=dict(id=42,head_sha="a"*40),
+                      digest="sha256:"+"b"*64,size_in_bytes=160000000)
+        def check():
+            with patch.dict(os.environ,env,clear=True),patch(
+                "subprocess.check_output",side_effect=[json.dumps(x).encode()
+                for x in (run,jobs,artifact)]):
+                exec(code,{})
+        check()
+        run["conclusion"]="failure"
+        with self.assertRaisesRegex(SystemExit,"R1060_APPROVED_RUN_DRIFT"):
+            check()
+        run["conclusion"]="success"
+        jobs["jobs"][-1]["conclusion"]="skipped"
+        with self.assertRaisesRegex(SystemExit,"R1060_ACCEPTED_NATIVE_AND_PROVENANCE_REQUIRED"):
+            check()
+        jobs["jobs"][-1]["conclusion"]="success"
+        artifact["digest"]="sha256:"+"d"*64
+        with self.assertRaisesRegex(SystemExit,"R1060_APPROVED_ARTIFACT_DRIFT"):
+            check()
+        artifact["digest"]="sha256:"+"b"*64
+        artifact["expired"]=True
+        with self.assertRaisesRegex(SystemExit,"R1060_APPROVED_ARTIFACT_DRIFT"):
+            check()
+        upload=job.split("      - name: Retain small public verification material",1)[1]
+        self.assertNotIn("Setup.exe",upload)
 
 
 if __name__ == "__main__":
