@@ -55,32 +55,34 @@ class ExactPrivate157Baseline(unittest.TestCase):
         for marker in (
             "R1045_ORIGINAL_PAIR_CUSTODY", "R1045_SAME_REGISTERED_PAIR_REQUIRED",
             "R1045_VM_ESCROW_ONLY_ADMIN_SYSTEM", "R1045_ESCROW_RECHECK_BEFORE_RESTORE",
-            "R1045_RESTORE_STAGED_SHA", "[IO.File]::Replace($stage,$dst,$backup)",
+            "R1047_GENERATED_LOG_BACKUP_SHA", "R1047_EXISTING_LOG_BYTES_RESTORED",
             "R1045_SELECTED_PREIMAGE_EQUAL_", "R1045_RESTORED_UNINSTALLER_EXIT_AND_REGISTRATION",
             "R1045_RESTORED_UNINSTALLER_PRESERVED_UNKNOWN_DATA", "R1045_VM_ESCROW_REMOVED",
             "nativeFullPreimageAccepted=$false",
         ):
             self.assertIn(marker, src)
         self.assertLess(src.index("R1045_ORIGINAL_PAIR_CUSTODY"), src.index("EXACT_157_NATIVE_UNINSTALL"))
-        self.assertLess(src.index("R1045_RESTORE_STAGED_SHA"), src.index("[IO.File]::Replace($stage,$dst,$backup)"))
+        self.assertLess(src.index("R1047_GENERATED_LOG_BACKUP_SHA"), src.index("$inStream.CopyTo($outStream)"))
         self.assertLess(src.index("R1045_SELECTED_PREIMAGE_EQUAL_"), src.index("R1045_RESTORED_UNINSTALLER_EXIT_AND_REGISTRATION"))
         self.assertLess(src.index("SetEnvironmentVariable('GH_TOKEN',$null,'Process')"), src.index("EXACT_ORIGINAL_157_NATIVE_INSTALL"))
 
-    def test_r1046_acl_delta_not_global_exception(self):
+    def test_r1047_exact_existing_object_data_restore(self):
         src = SCRIPT.read_text(encoding="utf-8-sig")
         for marker in (
-            "ClassifyObservedAcl", "DiscretionaryAclAutoInherited",
-            "RawAclBytes $a.DiscretionaryAcl", "RawAclBytes $a.SystemAcl",
-            "R1046_PRE_REPLACE_ACL_EXACT", "$key -cin $replacedAclKeys",
-            "R1046_ACL_OBSERVED_ENTRIES_EQUAL_", "aclControlFlagDifferences",
+            "R1047_DAT_ONLY_NO_EXE_WRITE",
+            "R1047_PRE_WRITE_ACL_EXACT", "R1047_POST_WRITE_ACL_EXACT",
+            "R1047_GENERATED_LOG_BACKUP_SHA",
+            "[IO.File]::Open($dst,[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)",
+            "$outStream.SetLength($inStream.Length)", "$outStream.Flush($true)",
+            "R1047_ACL_SDDL_EXACT_", "aclControlFlagDifferences",
             "$report.selectedNativeSnapshotRestored=$report.selectedAclSddlExact",
             "nativeFullPreimageAccepted=$false",
         ):
             self.assertIn(marker, src)
-        self.assertIn("if(!$replaced){return 'REJECT'}", src)
-        self.assertIn("$newFlags -ne ($oldFlags -bor $flag)", src)
-        self.assertLess(src.index("R1046_PRE_REPLACE_ACL_EXACT"), src.index("[IO.File]::Replace($stage,$dst,$backup)"))
-        self.assertLess(src.index("R1046_ACL_OBSERVED_ENTRIES_EQUAL_"), src.index("R1045_RESTORED_UNINSTALLER_EXIT_AND_REGISTRATION"))
+        self.assertNotIn("[IO.File]::Replace(", src)
+        self.assertNotIn("DACL_AUTO_INHERITED_ADDED_ONLY", src)
+        self.assertLess(src.index("R1047_PRE_WRITE_ACL_EXACT"), src.index("$inStream.CopyTo($outStream)"))
+        self.assertLess(src.index("R1047_ACL_SDDL_EXACT_"), src.index("R1045_RESTORED_UNINSTALLER_EXIT_AND_REGISTRATION"))
 
     def test_dispatch_requires_exact_sha_and_uploads_receipt_not_binaries(self):
         workflow = CI.read_text(encoding="utf-8-sig")

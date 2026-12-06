@@ -63,34 +63,6 @@ function RunSetup([string]$p){
   '/SUPPRESSMSGBOXES','/NORESTART','/NORESTARTAPPLICATIONS','/CLOSEAPPLICATIONS','/SP-') -PassThru -Wait -NoNewWindow
  return [int]$proc.ExitCode
 }
-# Compare only the observed owner/group and raw ACL data. The sole admitted
-# representation delta is Windows setting DACL_AUTO_INHERITED (0x0400) on
-# an individually replaced Inno file whose pre-replace SDDL was exact.
-# This is NOT a byte-exact descriptor or full SACL/native rollback assertion.
-function RawAclBytes($acl){
- if($null -eq $acl){return 'NULL'}
- $bytes=[byte[]]::new($acl.BinaryLength)
- $acl.GetBinaryForm($bytes,0)
- return [Convert]::ToBase64String($bytes)
-}
-function ClassifyObservedAcl([string]$prior,[string]$current,[bool]$replaced){
- if($prior -ceq $current){return 'EXACT'}
- if(!$replaced){return 'REJECT'}
- try{
-  $a=[Security.AccessControl.RawSecurityDescriptor]::new($prior)
-  $b=[Security.AccessControl.RawSecurityDescriptor]::new($current)
-  $flag=[int][Security.AccessControl.ControlFlags]::DiscretionaryAclAutoInherited
-  $oldFlags=[int]$a.ControlFlags
-  $newFlags=[int]$b.ControlFlags
-  if(($oldFlags -band $flag) -ne 0 -or $newFlags -ne ($oldFlags -bor $flag)){return 'REJECT'}
-  if($null -eq $a.DiscretionaryAcl -or $null -eq $b.DiscretionaryAcl){return 'REJECT'}
-  if([string]$a.Owner -cne [string]$b.Owner -or [string]$a.Group -cne [string]$b.Group -or
-     $a.ResourceManagerControl -ne $b.ResourceManagerControl -or
-     (RawAclBytes $a.DiscretionaryAcl) -cne (RawAclBytes $b.DiscretionaryAcl) -or
-     (RawAclBytes $a.SystemAcl) -cne (RawAclBytes $b.SystemAcl)){return 'REJECT'}
-  return 'DACL_AUTO_INHERITED_ADDED_ONLY'
- }catch{return 'REJECT'}
-}
 function Snapshot {
  Need (Test-Path -LiteralPath $reg) 'HKLM_INSTALL_REGISTRATION'
  Need (!(Test-Path 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{B5388E8B-9AF3-41F4-87E2-01C9601A36CB}_is1')) 'NO_HKCU_DUPLICATE'
@@ -237,7 +209,6 @@ try{
  }
  $report.metadataDifferences=@($d)
  $report.secondUninstaller=$after.uninstaller
- $replacedAclKeys=@()
  Need ($before.uninstaller.name -ceq $after.uninstaller.name -and
        $before.uninstaller.datName -ceq $after.uninstaller.datName -and
        $before.uninstallExe -ceq $after.uninstallExe) 'R1045_SAME_REGISTERED_PAIR_REQUIRED'
@@ -248,21 +219,30 @@ try{
   $item=Get-Item -LiteralPath $dst -Force
   Need (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0) 'R1045_RESTORE_DEST_NOT_REPARSE'
   if((Hash $dst) -cne $originalHashes[$name]){
-   $stage=Join-Path $app ($name+'.r1045-stage')
-   $backup=Join-Path $app ($name+'.r1045-generated')
-   Need (!(Test-Path -LiteralPath $stage) -and !(Test-Path -LiteralPath $backup)) 'R1045_RESTORE_NO_OVERWRITE_STAGING'
+   # QA discriminator only: keep the existing file object, with its exact
+   # observed ACL. This is intentionally NOT an atomic/power-cut restore.
+   Need ($name -ceq $before.uninstaller.datName) 'R1047_DAT_ONLY_NO_EXE_WRITE'
+   $backup=Join-Path $escrow ($name+'.generated')
+   Need (!(Test-Path -LiteralPath $backup)) 'R1047_BACKUP_SLOT_EMPTY'
+   $aclKey='uninstallLog'
+   Need ($before.acls[$aclKey] -ceq $after.acls[$aclKey] -and
+         (Get-Acl -LiteralPath $dst).Sddl -ceq $before.acls[$aclKey]) 'R1047_PRE_WRITE_ACL_EXACT'
+   $generatedSha=Hash $dst
    $inStream=[IO.File]::Open($src,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
    try{
-    $outStream=[IO.File]::Open($stage,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
-    try{$inStream.CopyTo($outStream);$outStream.Flush($true)}finally{$outStream.Dispose()}
+    $outStream=[IO.File]::Open($dst,[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+    try{
+     $saved=[IO.File]::Open($backup,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+     try{$outStream.CopyTo($saved);$saved.Flush($true)}finally{$saved.Dispose()}
+     Need ((Hash $backup) -ceq $generatedSha) 'R1047_GENERATED_LOG_BACKUP_SHA'
+     $outStream.Position=0
+     $inStream.CopyTo($outStream)
+     $outStream.SetLength($inStream.Length)
+     $outStream.Flush($true)
+    }finally{$outStream.Dispose()}
    }finally{$inStream.Dispose()}
-   Need ((Hash $stage) -ceq $originalHashes[$name]) 'R1045_RESTORE_STAGED_SHA'
-   $aclKey=if($name -ceq $before.uninstaller.datName){'uninstallLog'}else{'uninstaller'}
-   Need ($before.acls[$aclKey] -ceq $after.acls[$aclKey] -and
-         (Get-Acl -LiteralPath $dst).Sddl -ceq $before.acls[$aclKey]) 'R1046_PRE_REPLACE_ACL_EXACT'
-   [IO.File]::Replace($stage,$dst,$backup)
-   $replacedAclKeys+=$aclKey
-   Need ((Hash $dst) -ceq $originalHashes[$name] -and !(Test-Path -LiteralPath $stage)) 'R1045_REPLACED_LOG_SHA'
+   Need ((Hash $dst) -ceq $originalHashes[$name]) 'R1047_EXISTING_LOG_BYTES_RESTORED'
+   Need ((Get-Acl -LiteralPath $dst).Sddl -ceq $before.acls[$aclKey]) 'R1047_POST_WRITE_ACL_EXACT'
    Remove-Item -LiteralPath $backup -Force
   }
   Need ((Hash $dst) -ceq $originalHashes[$name]) 'R1045_RESTORED_ORIGINAL_BYTE_PIN'
@@ -275,13 +255,13 @@ try{
  }
  Need (($before.acls.Keys -join ',') -ceq ($recovered.acls.Keys -join ',')) 'R1046_ACL_SCOPE_KEYS_EQUAL'
  foreach($key in $before.acls.Keys){
-  $classification=ClassifyObservedAcl $before.acls[$key] $recovered.acls[$key] ($key -cin $replacedAclKeys)
+  $classification=if($before.acls[$key] -ceq $recovered.acls[$key]){'EXACT'}else{'REJECT'}
   if($classification -cne 'EXACT'){
    $report.aclControlFlagDifferences+=@([ordered]@{
     member=$key;classification=$classification;priorSddl=$before.acls[$key];currentSddl=$recovered.acls[$key]
    })
   }
-  Need ($classification -cin @('EXACT','DACL_AUTO_INHERITED_ADDED_ONLY')) ('R1046_ACL_OBSERVED_ENTRIES_EQUAL_'+$key)
+  Need ($classification -ceq 'EXACT') ('R1047_ACL_SDDL_EXACT_'+$key)
  }
  $report.selectedAclEntriesPreserved=$true
  $report.selectedAclSddlExact=(@($report.aclControlFlagDifferences).Count -eq 0)
