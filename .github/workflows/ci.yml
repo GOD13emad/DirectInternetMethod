@@ -58,6 +58,11 @@ on:
         required: false
         type: boolean
         default: false
+      native_exact_157_baseline_sha:
+        description: 'R1044: exact private original 1.5.7 build and Inno native-state reinstall comparison, disposable VM only'
+        required: false
+        type: string
+        default: ''
       linux_guard_partial_candidate_sha:
         description: 'Exact reviewed feature SHA: real production Linux guard timer after partial protected update (VM only)'
         required: false
@@ -1114,6 +1119,41 @@ jobs:
             ${{ runner.temp }}/DIM_R980_REAL_POSTFAIL/R982_REAL_NATIVE_BROKER_VM_RESULT.json
           if-no-files-found: warn
           retention-days: 14
+
+  windows-r1044-exact-original-v157-baseline:
+    name: windows-r1044-exact-157-native-baseline-vm
+    # Distinct exact ORIGINAL private owner-build media, not a source HEAD
+    # reproduction; no release, no physical/self-hosted runner and no merge.
+    # This is selected native reinstall evidence, NOT broker recovery proof.
+    if: github.repository == 'GOD13emad/DirectInternetMethod' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/feature/universal-install-engine' && inputs.native_exact_157_baseline_sha != '' && inputs.native_exact_157_baseline_sha == github.sha
+    needs: windows-source
+    runs-on: windows-2025
+    timeout-minutes: 55
+    permissions:
+      contents: read
+      actions: read
+    env:
+      R1044_EXPECTED_SHA: ${{ inputs.native_exact_157_baseline_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: R1044 install original artifact, capture SCM/Registry/ACL/Inno preimage, and reinstall
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          & pwsh -NoProfile -NonInteractive -File tests/r1044_windows_exact_157_preimage_vm.ps1
+          if($LASTEXITCODE -ne 0){throw 'R1044_EXACT_ORIGINAL_157_NATIVE_BASELINE_FAILED'}
+      - name: Preserve R1044 exact native observations, never product binaries
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: r1044-exact-original-157-native-baseline-${{ github.run_id }}
+          path: ${{ runner.temp }}/DIM_R1044_EXACT_157/R1044_EXACT_157_VM_RESULT.json
+          if-no-files-found: warn
+          retention-days: 7
 
   windows-private-r848-v156-forward:
     name: windows-private-r848-v156-forward-one-time
