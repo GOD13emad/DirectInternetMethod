@@ -93,5 +93,85 @@ class ForwardWindowsPackaging(unittest.TestCase):
             self.assertFalse(self.manifest.exists())
 
 
+class ForwardBuildProvenance(unittest.TestCase):
+    def test_exact_artifact_binding_and_negative_controls(self):
+        import hashlib
+        import os
+        import re
+        import textwrap
+        from unittest.mock import patch
+        ci=(ROOT/".github/workflows/ci.yml").read_text("utf-8-sig")
+        job=ci.split("  windows-forward-engine-provenance:\n",1)[1].split(
+            "  windows-r980-real-postinstall-failure:\n",1)[0]
+        self.assertIn("needs: windows-forward-engine-build",job)
+        self.assertIn("inputs.forward_engine_attestation && !inputs.forward_engine_native",job)
+        self.assertNotIn("actions/checkout@",job)
+        self.assertNotIn("contents: write",job)
+        self.assertNotIn("packages: write",job)
+        self.assertIn("digest-mismatch: error",job)
+        self.assertIn("id-token: write",job)
+        self.assertIn("attestations: write",job)
+        self.assertIn("subject-digest:",job)
+        self.assertIn("create-storage-record: false",job)
+        self.assertIn("--deny-self-hosted-runners",job)
+        self.assertIn("--source-digest",job)
+        self.assertIn("R1058_WRONG_SOURCE_ACCEPTED",job)
+        self.assertIn("R1058_WRONG_WORKFLOW_ACCEPTED",job)
+        self.assertIn("R1058_WRONG_SUBJECT_ACCEPTED",job)
+        self.assertLess(job.index("Require nonempty exact archive outputs"),job.index("actions/download-artifact@"))
+        code=re.search(r"python3 -I -S -B - <<'PY'\n(.*?)\n          PY",job,re.S).group(1)
+        code=compile(textwrap.dedent(code),"R1058 exact artifact binder","exec")
+        with tempfile.TemporaryDirectory(prefix="dim-r1058-contract-") as td:
+            root=Path(td)
+            folder=root/"DIM_R1058_PROVENANCE"
+            folder.mkdir()
+            setup=folder/"DirectInternetMethod_1.5.8_Windows_Setup.exe"
+            with setup.open("xb") as f:
+                f.seek(50_000_000-1)
+                f.write(b"x")
+            with setup.open("rb") as f:
+                digest=hashlib.file_digest(f,"sha256").hexdigest()
+            receipt=folder/"BUILD_FORWARD.json"
+            source="a"*40
+            build=dict(head=source,version="1.5.8",status="PASS_PRIVATE_FORWARD_ENGINE_BUILD_ONLY",
+                       unsigned=True,publicReleaseUnchanged=True,installerBytes=setup.stat().st_size,
+                       installerSha=digest.upper())
+            receipt.write_text(json.dumps(build))
+            output=root/"github-output"
+            env=dict(GITHUB_REPOSITORY="GOD13emad/DirectInternetMethod",
+                     GITHUB_EVENT_NAME="workflow_dispatch",GITHUB_REF="refs/heads/feature/universal-install-engine",
+                     RUNNER_ENVIRONMENT="github-hosted",GITHUB_SHA=source,GITHUB_RUN_ID="42",
+                     ARCHIVE_ID="12",ARCHIVE_DIGEST="b"*64,RUNNER_TEMP=td,GITHUB_OUTPUT=str(output))
+            artifact=dict(id=12,expired=False,name="windows-forward-engine-v158-build-only-42",
+                          workflow_run=dict(id=42,head_sha=source),digest="sha256:"+"b"*64)
+            def run():
+                with patch.dict(os.environ,env,clear=True),patch(
+                    "subprocess.check_output",return_value=json.dumps(artifact).encode()):
+                    exec(code,{})
+            run()
+            self.assertIn("subject_digest=sha256:"+digest,output.read_text())
+            output.unlink()
+            artifact["digest"]="sha256:"+"c"*64
+            with self.assertRaisesRegex(SystemExit,"R1058_ARTIFACT_IDENTITY_DRIFT"):
+                run()
+            self.assertFalse(output.exists())
+            artifact["digest"]="sha256:"+"b"*64
+            receipt.write_text(json.dumps(dict(build,head="0"*40)))
+            with self.assertRaisesRegex(SystemExit,"R1058_BUILD_RECEIPT_MISMATCH"):
+                run()
+            self.assertFalse(output.exists())
+            receipt.write_text(json.dumps(build))
+            extra=folder/"unexpected.py"
+            extra.write_bytes(b"not authorized")
+            with self.assertRaisesRegex(SystemExit,"R1058_ARTIFACT_MEMBER_SCOPE"):
+                run()
+            extra.unlink()
+            with setup.open("r+b") as f:
+                f.write(b"changed")
+            with self.assertRaisesRegex(SystemExit,"R1058_BUILD_RECEIPT_MISMATCH"):
+                run()
+            self.assertFalse(output.exists())
+
+
 if __name__ == "__main__":
     unittest.main()
