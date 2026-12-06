@@ -291,7 +291,7 @@ class RealInnoVmAdapter:
 
             baseline_dir = qa.parent / "DIM_R1044_EXACT_157"
             self.old_setup = baseline_dir / "DirectInternetMethod_1.5.7_Windows_Setup.exe"
-            self.baseline_receipt = baseline_dir / "R1044_EXACT_157_VM_RESULT.json"
+            self.baseline_receipt = _baseline_preimage_root(qa) / "R1044_EXACT_157_VM_RESULT.json"
             require(self.baseline_receipt.is_file() and not self.baseline_receipt.is_symlink()
                     and self.baseline_receipt.stat().st_size < 65536,
                     "R1049_BASELINE_RECEIPT_REQUIRED")
@@ -415,6 +415,11 @@ class RealInnoVmAdapter:
         self.owner_hashes = dict(hashes)
 
     def _verify_prior_pair_assets(self) -> None:
+        if _protected_journal_mode():
+            qa = self.qa
+            require(self.baseline_receipt.parent == _baseline_preimage_root(qa) and
+                    _verify_protected_transaction_tree(qa, self.baseline_receipt.parent) == 5,
+                    "R1056_PROTECTED_PREIMAGE_SCOPE")
         _pin(self.baseline_receipt, self.baseline_receipt_pin)
         escrow = self.baseline_receipt.parent / "r1045-native-pair"
         no_links(escrow)
@@ -544,7 +549,7 @@ class RealInnoVmAdapter:
             require(self._observe_owner_data() == self.owner_hashes,
                     "R1049_OWNER_PREIMAGE_CHANGED_BY_NATIVE_UNINSTALL")
         if self.exact_forward and os.environ.get("R992_PROTECTED_RECOVERY_MEDIA") == "true":
-            duplicate = self.baseline_receipt.parent / "DirectInternetMethod_1.5.7_Windows_Setup.exe"
+            duplicate = self.qa.parent / "DIM_R1044_EXACT_157" / "DirectInternetMethod_1.5.7_Windows_Setup.exe"
             require(not duplicate.exists() and not duplicate.is_symlink(),
                     "R1053_UNPROTECTED_PRIOR_MEDIA_REAPPEARED")
             no_links(self.old_setup)
@@ -561,7 +566,7 @@ class RealInnoVmAdapter:
                                      "-BaselineReceiptSha256", self.baseline_receipt_pin],
                                     env=env, timeout=600)
             require(result.returncode == 0, "R1049_SELECTED_NATIVE_PAIR_RESTORE_FAILED")
-            restored = json.loads((self.baseline_receipt.parent /
+            restored = json.loads((self.qa.parent / "DIM_R1044_EXACT_157" /
                 "R1049_RESTORED_157_VM_RESULT.json").read_text(encoding="utf-8-sig"))
             require(restored["source"] == os.environ["GITHUB_SHA"] and
                     restored["status"] == "PASS_R1049_SELECTED_NATIVE_PAIR_RESTORED_VM_ONLY" and
@@ -671,6 +676,17 @@ def _transaction_parent(qa: Path) -> Path:
     require(root.is_dir() and root.resolve() == root,
             "R1055_PROTECTED_JOURNAL_PARENT_REQUIRED")
     return root
+
+
+def _baseline_preimage_root(qa: Path) -> Path:
+    original = qa.parent / "DIM_R1044_EXACT_157"
+    if not _protected_journal_mode():
+        return original
+    for name in ("R1044_EXACT_157_VM_RESULT.json", "r1045-native-pair"):
+        path = original / name
+        require(not path.exists() and not path.is_symlink(),
+                "R1056_UNPROTECTED_PREIMAGE_REAPPEARED")
+    return _crash_base(qa, "dim-universal-native-preimage")
 
 
 def _crash_base(qa: Path, name: str) -> Path:
@@ -1095,7 +1111,7 @@ def _recover_after_child_exit(workspace: Path, qa: Path, cfg: dict,
         require(hashlib.sha256(adapter.snapshot()).hexdigest() == intent["preimage_sha256"],
                 "R1051_PARENT_RESTORED_PREIMAGE_DRIFT")
         adapter._verify_prior_managed()
-        restore_receipt = adapter.baseline_receipt.parent / "R1049_RESTORED_157_VM_RESULT.json"
+        restore_receipt = qa.parent / "DIM_R1044_EXACT_157" / "R1049_RESTORED_157_VM_RESULT.json"
         no_links(restore_receipt)
         require(restore_receipt.is_file() and restore_receipt.stat().st_size < 65536,
                 "R1051_RESTORE_RECEIPT_MISSING")

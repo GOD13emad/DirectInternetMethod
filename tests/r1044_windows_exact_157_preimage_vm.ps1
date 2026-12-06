@@ -51,6 +51,17 @@ if($RetainOriginalNativePair -or $RestorePreparedBaseline){
 $qa=Join-Path $env:RUNNER_TEMP 'DIM_R1044_EXACT_157'
 $preparedReceipt=Join-Path $qa 'R1044_EXACT_157_VM_RESULT.json'
 $reportPath=if($RestorePreparedBaseline){Join-Path $qa 'R1049_RESTORED_157_VM_RESULT.json'}else{$preparedReceipt}
+$preimageRoot=$qa
+if($RestorePreparedBaseline -and $env:R993_OS_SCHEDULED_RECOVERY -ceq 'true'){
+ if($env:R992_PROTECTED_RECOVERY_MEDIA -cne 'true' -or
+    $env:R983_CRASH_RECOVERY -cne 'true'){throw 'R1056_PROTECTED_CHAIN_REQUIRED'}
+ $preimageRoot=Join-Path $env:ProgramFiles 'DirectInternetMethod\Privileged\UpdateTransactions\dim-universal-native-preimage'
+ $preparedReceipt=Join-Path $preimageRoot 'R1044_EXACT_157_VM_RESULT.json'
+ if((Test-Path -LiteralPath (Join-Path $qa 'R1044_EXACT_157_VM_RESULT.json')) -or
+    (Test-Path -LiteralPath (Join-Path $qa 'r1045-native-pair'))){
+  throw 'R1056_UNPROTECTED_PREIMAGE_REAPPEARED'
+ }
+}
 $setup=Join-Path $qa 'DirectInternetMethod_1.5.7_Windows_Setup.exe'
 $app=Join-Path $env:LOCALAPPDATA 'Programs\DirectInternetMethod'
 $priv=Join-Path $env:ProgramFiles 'DirectInternetMethod\Privileged'
@@ -266,7 +277,7 @@ try{
     !$prepared.productionBrokerAccepted -and !$prepared.nativeFullPreimageAccepted) 'R1049_PREPARED_NATIVE_PAIR_IDENTITY'
   $before=$prepared.baselineNativeSnapshot
   $report.firstUninstaller=$before.uninstaller
-  $escrow=Join-Path $qa 'r1045-native-pair'
+  $escrow=Join-Path $preimageRoot 'r1045-native-pair'
   $node=Get-Item -LiteralPath $escrow -Force
   $readAcl=Get-Acl -LiteralPath $escrow
   Need ($node.PSIsContainer -and ($node.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0 -and

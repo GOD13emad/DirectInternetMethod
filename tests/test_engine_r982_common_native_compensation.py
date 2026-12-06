@@ -608,6 +608,42 @@ if(Test-R993OwnedAction $copy $c $script $config){throw 'R993_NO_TRIGGER_ACCEPTE
         self.assertIn('NativeProtectedUpdateAcl.IsProtectedExistingFile(node)',ps)
         self.assertIn("R1055_PROTECTED_JOURNAL_NODE_COUNT",ps)
 
+    def test_r1056_protected_preimage_path_rejects_reappearing_source(self):
+        import os
+        import tempfile
+        from unittest.mock import patch
+        from tests import r982_windows_real_native_compensation_vm as vm
+        from installer_engine.engine import EngineError
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td).resolve()
+            qa=root/"qa"
+            qa.mkdir()
+            original=root/"DIM_R1044_EXACT_157"
+            original.mkdir()
+            protected=root/"DirectInternetMethod"/"Privileged"/"UpdateTransactions"/"dim-universal-native-preimage"
+            protected.mkdir(parents=True)
+            with patch.dict(os.environ, {"ProgramFiles":str(root),
+                    "R1049_EXACT_PRIVATE_FORWARD":"true",
+                    "R983_CRASH_RECOVERY":"true",
+                    "R992_PROTECTED_RECOVERY_MEDIA":"true",
+                    "R993_OS_SCHEDULED_RECOVERY":"true"},clear=True):
+                self.assertEqual(vm._baseline_preimage_root(qa),protected)
+                receipt=original/"R1044_EXACT_157_VM_RESULT.json"
+                receipt.write_bytes(b"unexpected duplicate")
+                with self.assertRaisesRegex(EngineError,"R1056_UNPROTECTED_PREIMAGE_REAPPEARED"):
+                    vm._baseline_preimage_root(qa)
+                receipt.unlink()
+                (original/"r1045-native-pair").mkdir()
+                with self.assertRaisesRegex(EngineError,"R1056_UNPROTECTED_PREIMAGE_REAPPEARED"):
+                    vm._baseline_preimage_root(qa)
+                with patch.dict(os.environ,{"R993_OS_SCHEDULED_RECOVERY":"false"}):
+                    self.assertEqual(vm._baseline_preimage_root(qa),original)
+        ps=R980.read_text("utf-8-sig")
+        self.assertIn("R1056_PROTECTED_PREIMAGE_TREE",ps)
+        self.assertIn("R1056_HELD_PREIMAGE_WRITE_DENIED",ps)
+        self.assertIn("R1056_PREIMAGE_SHA_ACL_UNCHANGED",ps)
+        self.assertIn("R1056_OWNED_PREIMAGE_RETIRED",ps)
+
     def test_explicit_hosted_exact_source_dispatch_only(self):
         s=CI.read_text("utf-8")
         self.assertIn("native_broker_recovery_candidate_sha:",s)

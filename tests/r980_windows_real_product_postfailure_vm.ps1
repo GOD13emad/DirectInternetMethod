@@ -262,6 +262,56 @@ internal static class Probe
  Need (!(Test-Path -LiteralPath $Old)) 'R992_PROTECTED_MEDIA_SOURCE_RETIRED'
  return [ordered]@{path=$media;directoryAcl=$directoryAcl;fileAcl=$fileAcl}
 }
+# Exact VM-only preimage inputs: no owner-host data and no bulk directory copy.
+function Initialize-R1056Preimage([string]$Source,[string]$Store,[string]$ReceiptPin){
+ $root=Join-Path $Store 'dim-universal-native-preimage'
+ $srcPair=Join-Path $Source 'r1045-native-pair'
+ $dstPair=Join-Path $root 'r1045-native-pair'
+ $receipt=Join-Path $Source 'R1044_EXACT_157_VM_RESULT.json'
+ Need (!(Test-Path -LiteralPath $root) -and (ShaFile $receipt) -ceq $ReceiptPin) 'R1056_FRESH_PREIMAGE_SLOT'
+ $prior=Get-Content -LiteralPath $receipt -Raw|ConvertFrom-Json
+ $p=$prior.firstUninstaller
+ Need ($p.name -cmatch '^unins[0-9]{3}[.]exe$' -and
+       $p.datName -ceq ($p.name.Substring(0,$p.name.Length-4)+'.dat') -and
+       $p.exeSha -cmatch '^[A-F0-9]{64}$' -and $p.datSha -cmatch '^[A-F0-9]{64}$') 'R1056_EXACT_PAIR_NAMES_AND_PINS'
+ Need (@(Get-ChildItem -LiteralPath $srcPair -Force).Count -eq 2) 'R1056_SOURCE_PAIR_SCOPE'
+ $pairAcl=Get-Acl -LiteralPath $srcPair
+ [void](Get-R992MediaAcl $srcPair)
+ Need ($pairAcl.AreAccessRulesProtected -and @($pairAcl.Access).Count -eq 2) 'R1056_SOURCE_ESCROW_ACL'
+ [void](New-Item -ItemType Directory -Path $root)
+ [void](New-Item -ItemType Directory -Path $dstPair)
+ Set-Acl -LiteralPath $dstPair -AclObject $pairAcl
+ Need ((Get-Acl -LiteralPath $dstPair).Sddl -ceq $pairAcl.Sddl) 'R1056_DEST_ESCROW_ACL'
+ $rows=@(
+  @{src=$receipt;dst=(Join-Path $root 'R1044_EXACT_157_VM_RESULT.json');pin=$ReceiptPin;limit=65535},
+  @{src=(Join-Path $srcPair $p.name);dst=(Join-Path $dstPair $p.name);pin=$p.exeSha;limit=8000000},
+  @{src=(Join-Path $srcPair $p.datName);dst=(Join-Path $dstPair $p.datName);pin=$p.datSha;limit=2000000}
+ )
+ foreach($row in $rows){
+  $node=Get-Item -LiteralPath $row.src -Force
+  Need (!$node.PSIsContainer -and $node.Length -gt 0 -and $node.Length -le $row.limit -and
+        ($node.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0) 'R1056_BOUNDED_SOURCE_FILE'
+  $input=[IO.File]::Open($row.src,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+  try{
+   Need ((Get-R984HeldMediaSha $input) -ceq $row.pin) 'R1056_SOURCE_SHA'
+   $output=[IO.File]::Open($row.dst,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+   try{$input.CopyTo($output);$output.Flush($true)}finally{$output.Dispose()}
+  }finally{$input.Dispose()}
+  Need ((ShaFile $row.dst) -ceq $row.pin -and (ShaFile $row.src) -ceq $row.pin) 'R1056_COPIED_SHA'
+  $row['acl']=Get-R992MediaAcl $row.dst
+ }
+ $dll=Join-Path $QaDir 'R992AclProbe\bin\Release\net10.0-windows\AclProbe.dll'
+ $nodes=& dotnet $dll '--check-tree' $root
+ Need ($LASTEXITCODE -eq 0 -and ([string]$nodes).Trim() -ceq 'R1055_PROTECTED_TREE_NODES=5') 'R1056_PROTECTED_PREIMAGE_TREE'
+ # Only retire the three known fixture-owned inputs after all checks.
+ foreach($row in $rows){
+  Need ((ShaFile $row.src) -ceq $row.pin -and (ShaFile $row.dst) -ceq $row.pin) 'R1056_PRE_RETIRE_SHA'
+  Remove-Item -LiteralPath $row.src -Force
+ }
+ [IO.Directory]::Delete($srcPair)
+ Need (!(Test-Path -LiteralPath $receipt) -and !(Test-Path -LiteralPath $srcPair)) 'R1056_SOURCE_PREIMAGE_RETIRED'
+ return [ordered]@{root=$root;pair=$dstPair;rows=$rows;rootAcl=(Get-R992MediaAcl $root);pairAcl=(Get-R992MediaAcl $dstPair)}
+}
 function Network {
  return [ordered]@{
   dns=(@(Get-DnsClientServerAddress -AddressFamily IPv4 |
@@ -306,6 +356,8 @@ $normalized=$original.Replace(([string][char]13+$LF),$LF)
 $script:modified=$normalized
 $heldOldSetup=$null
 $r992Record=$null
+$r1056Record=$null
+$heldPreimage=@()
 function ReplaceOnce([string]$old,[string]$new) {
  $count=[regex]::Matches($script:modified,[regex]::Escape($old)).Count
  if($count -ne 1){throw ('R980_ISS_SOURCE_ANCHOR_'+$count)}
@@ -386,6 +438,20 @@ try {
   $Old=$r992Record.path
   $observed['r992Scope']='ACTUAL_PRODUCTION_STORE_POLICY_VM_ONLY'
   $observed['r992Before']=$r992Record
+  if($exactForward -and $r993Mode){
+   $r1056Record=Initialize-R1056Preimage $baselineDir (Split-Path -Parent $Old) $observed.r1049PriorReceiptSha
+   foreach($row in $r1056Record.rows){
+    $handle=[IO.File]::Open($row.dst,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+    $heldPreimage+=@($handle)
+    Need ((Get-R984HeldMediaSha $handle) -ceq $row.pin) 'R1056_HELD_PREIMAGE_SHA'
+    $denied=$false
+    try{
+     $unexpected=[IO.File]::Open($row.dst,[IO.FileMode]::Open,[IO.FileAccess]::Write,([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+     $unexpected.Dispose()
+    }catch [IO.IOException]{$denied=(($_.Exception.HResult -band 0xffff) -eq 32)}
+    Need $denied 'R1056_HELD_PREIMAGE_WRITE_DENIED'
+   }
+  }
  }
  if($r984Mode){
   $observed['r984Scope']='R984_NATIVE_METADATA_OBSERVED_NOT_FULL_PREIMAGE'
@@ -542,8 +608,18 @@ try {
         (ShaFile $Old) -ceq $OldSetupSha -and
         $result.r992_protected_recovery_media -eq $true) 'R992_PROTECTED_PRIOR_MEDIA_UNCHANGED'
   if($exactForward -and $r993Mode){
+   Need ($null -ne $r1056Record -and $heldPreimage.Count -eq 3) 'R1056_HELD_PREIMAGE_REQUIRED'
    $owned=@(Get-ChildItem -LiteralPath (Split-Path -Parent $Old) -Force)
-   Need ($owned.Count -eq 1 -and $owned[0].FullName -ceq $Old) 'R1055_PROTECTED_FIXTURE_CLEANUP_COMPLETE'
+   Need ($owned.Count -eq 2 -and @($owned.FullName|Where-Object{$_ -cnotin @($Old,$r1056Record.root)}).Count -eq 0) 'R1055_PROTECTED_FIXTURE_CLEANUP_COMPLETE'
+   Need ((Get-R992MediaAcl $r1056Record.root).sddl -ceq $r1056Record.rootAcl.sddl -and
+         (Get-R992MediaAcl $r1056Record.pair).sddl -ceq $r1056Record.pairAcl.sddl) 'R1056_PREIMAGE_DIRECTORY_ACL_UNCHANGED'
+   for($i=0;$i -lt 3;$i++){
+    $row=$r1056Record.rows[$i]
+    Need ((Get-R984HeldMediaSha $heldPreimage[$i]) -ceq $row.pin -and
+          (ShaFile $row.dst) -ceq $row.pin -and
+          (Get-R992MediaAcl $row.dst).sddl -ceq $row.acl.sddl) 'R1056_PREIMAGE_SHA_ACL_UNCHANGED'
+   }
+   $observed['r1056ProtectedInputsVerified']=3
   }
   $observed['r992ProtectedMediaRecovered']=$true
   $observed['r992After']=[ordered]@{directoryAcl=$afterDir;fileAcl=$afterFile}
@@ -563,10 +639,20 @@ try {
  $observed.status='FAIL_CLOSED_REAL_POSTINSTALL_EXPERIMENT'
 } finally {
  if($null -ne $heldOldSetup){$heldOldSetup.Dispose()}
+ foreach($handle in $heldPreimage){$handle.Dispose()}
  # Preserve failed evidence; retire only the exact known media in this
  # disposable VM after all scoped acceptance controls succeeded.
  if($r992Mode -and $observed.status -ceq 'PASS_R982_REAL_PRODUCT_NATIVE_COMPENSATION_VM_ONLY'){
   try{
+   if($null -ne $r1056Record){
+    foreach($row in $r1056Record.rows){
+     Need ((ShaFile $row.dst) -ceq $row.pin -and (Get-R992MediaAcl $row.dst).sddl -ceq $row.acl.sddl) 'R1056_FINAL_RETIRE_PIN'
+    }
+    foreach($row in $r1056Record.rows){Remove-Item -LiteralPath $row.dst -Force}
+    [IO.Directory]::Delete($r1056Record.pair)
+    [IO.Directory]::Delete($r1056Record.root)
+    Need (!(Test-Path -LiteralPath $r1056Record.root)) 'R1056_OWNED_PREIMAGE_RETIRED'
+   }
    if((ShaFile $Old) -cne $OldSetupSha){throw 'R992_RETIRE_SHA_DRIFT'}
    Remove-Item -LiteralPath $Old -Force
    $dir=Split-Path -Parent $Old
