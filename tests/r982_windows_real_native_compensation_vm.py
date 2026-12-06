@@ -158,7 +158,44 @@ def _exact_forward_mode() -> bool:
     return mode == "true"
 
 
-def _remove_failed_forward_vm_install(app: Path, priv: Path) -> None:
+def _wait_inno_pair_retired(app: Path, *, seconds: float = 30,
+                            interval: float = 0.25) -> dict:
+    # Inno's launcher exits before its temporary clone deletes the original
+    # EXE. Wait for the observable native postcondition, not a fixed delay.
+    # This helper NEVER deletes, renames or repairs any file or registry key.
+    deadline = time.monotonic() + seconds
+    observed = set()
+    clean_samples = 0
+    polls = 0
+    while time.monotonic() < deadline:
+        no_links(app)
+        require(_version() is None, "R1050_REGISTRATION_REAPPEARED")
+        remaining = []
+        if app.exists():
+            require(app.is_dir(), "R1050_UNINSTALL_ROOT_NOT_DIRECTORY")
+            for path in app.iterdir():
+                if re.fullmatch(r"unins[0-9]{3}[.](exe|dat|msg)", path.name, re.I):
+                    no_links(path)
+                    # A deleting clone may retire this member between the
+                    # enumeration and lstat. Retry only FileNotFoundError.
+                    try:
+                        mode = path.lstat().st_mode
+                    except FileNotFoundError:
+                        continue
+                    require(stat.S_ISREG(mode), "R1050_UNINSTALL_MEMBER_NOT_FILE")
+                    remaining.append(path.name.casefold())
+        polls += 1
+        observed.update(remaining)
+        clean_samples = 0 if remaining else clean_samples + 1
+        if clean_samples >= 2:
+            return {"observed_residual_members": sorted(observed),
+                    "polls": polls, "consecutive_clean_samples": clean_samples}
+        time.sleep(interval)
+    raise EngineError("R1050_INNO_NATIVE_SELF_CLEANUP_TIMEOUT:" +
+                      ",".join(sorted(observed)))
+
+
+def _remove_failed_forward_vm_install(app: Path, priv: Path) -> dict:
     # Only from guarded disposable VM, after exact failed target identity.
     # Never invoke an arbitrary registry command or remove a directory tree.
     no_links(app)
@@ -206,6 +243,10 @@ def _remove_failed_forward_vm_install(app: Path, priv: Path) -> None:
             require(path.is_dir() and not any(p.is_file() for p in path.rglob("*")),
                     "R1049_FORWARD_RUNTIME_NOT_RETIRED")
     _wait_state("MISSING", seconds=30)
+    retired = _wait_inno_pair_retired(app)
+    print("R1050_INNO_NATIVE_SELF_CLEANUP=" +
+          json.dumps(retired, sort_keys=True), flush=True)
+    return retired
 
 
 class RealInnoVmAdapter:
@@ -225,6 +266,7 @@ class RealInnoVmAdapter:
         self.baseline_receipt = None
         self.baseline_receipt_pin = None
         self.selected_native_restore = None
+        self.inno_retirement_observation = None
         self.prior_pair = {}
         self.owner_files = {}
         self.owner_hashes = {}
@@ -448,8 +490,8 @@ class RealInnoVmAdapter:
             self._verify_failed_forward_pins()
             require(self._observe_owner_data() == self.owner_hashes,
                     "R1049_OWNER_PREIMAGE_CHANGED_BEFORE_COMPENSATION")
-            _remove_failed_forward_vm_install(self.gui.parent.parent,
-                                             self.service.parent.parent)
+            self.inno_retirement_observation = _remove_failed_forward_vm_install(
+                self.gui.parent.parent, self.service.parent.parent)
             require(self._observe_owner_data() == self.owner_hashes,
                     "R1049_OWNER_PREIMAGE_CHANGED_BY_NATIVE_UNINSTALL")
         if _setup(self.old_setup) != 0:
@@ -1072,6 +1114,7 @@ def main() -> int:
             data["r1049_selected_native_pair_restored"] = True
             data["r1049_prior_receipt_sha256"] = adapter.baseline_receipt_pin
             data["r1049_restored_immutable_files"] = 680
+            data["r1050_inno_native_self_cleanup"] = adapter.inno_retirement_observation
         if crash_mode == "true":
             data["r983_child_exit"] = 79
             data["r983_reopened_common_broker_recovered"] = True

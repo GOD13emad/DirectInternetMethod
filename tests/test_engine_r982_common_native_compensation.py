@@ -398,6 +398,46 @@ if(Test-R993OwnedAction $copy $c $script $config){throw 'R993_NO_TRIGGER_ACCEPTE
         finally:
             case.doCleanups()
 
+    def test_r1050_wait_for_native_pair_retirement_without_mutating_owner_data(self):
+        from unittest.mock import patch
+        from tests import r982_windows_real_native_compensation_vm as vm
+        from installer_engine.engine import EngineError
+        import tempfile
+        with tempfile.TemporaryDirectory(prefix="dim-r1050-inno-") as tmp:
+            app=Path(tmp)
+            residual=app/"unins000.exe"
+            residual.write_bytes(b"synthetic clone pending self-cleanup")
+            owner=app/"owner.txt"
+            owner.write_bytes(b"keep")
+            real_sleep=vm.time.sleep
+            sleeps=[]
+            def clone_cleanup(delay):
+                sleeps.append(delay)
+                if len(sleeps)==1:
+                    residual.unlink()
+                real_sleep(delay)
+            with patch.object(vm,"_version",return_value=None), patch.object(
+                    vm.time,"sleep",side_effect=clone_cleanup):
+                observation=vm._wait_inno_pair_retired(app,seconds=2,interval=0.01)
+            self.assertEqual(observation["observed_residual_members"],["unins000.exe"])
+            self.assertGreaterEqual(observation["polls"],3)
+            self.assertEqual(observation["consecutive_clean_samples"],2)
+            self.assertEqual(owner.read_bytes(),b"keep")
+            residual.write_bytes(b"persistent residual")
+            with patch.object(vm,"_version",return_value=None):
+                with self.assertRaisesRegex(EngineError,"R1050_INNO_NATIVE_SELF_CLEANUP_TIMEOUT"):
+                    vm._wait_inno_pair_retired(app,seconds=0.05,interval=0.01)
+            self.assertEqual(residual.read_bytes(),b"persistent residual")
+            with patch.object(vm,"_version",return_value="1.5.8"):
+                with self.assertRaisesRegex(EngineError,"R1050_REGISTRATION_REAPPEARED"):
+                    vm._wait_inno_pair_retired(app,seconds=1,interval=0.01)
+            residual.unlink()
+            (app/"unins000.dat").mkdir()
+            with patch.object(vm,"_version",return_value=None):
+                with self.assertRaisesRegex(EngineError,"R1050_UNINSTALL_MEMBER_NOT_FILE"):
+                    vm._wait_inno_pair_retired(app,seconds=1,interval=0.01)
+            self.assertEqual(owner.read_bytes(),b"keep")
+
     def test_explicit_hosted_exact_source_dispatch_only(self):
         s=CI.read_text("utf-8")
         self.assertIn("native_broker_recovery_candidate_sha:",s)
