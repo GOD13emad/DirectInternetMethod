@@ -7,6 +7,117 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      offline_provenance_candidate_sha:
+        description: 'R1060: exact reviewed HEAD for offline verification of an already accepted build; no rebuild'
+        required: false
+        type: string
+        default: ''
+      offline_provenance_run_id:
+        description: 'Previously accepted forward provenance/native workflow run'
+        required: false
+        type: string
+        default: ''
+      offline_provenance_source_sha:
+        description: 'Exact source SHA of that previously accepted build'
+        required: false
+        type: string
+        default: ''
+      offline_provenance_artifact_id:
+        description: 'Exact immutable forward build artifact ID'
+        required: false
+        type: string
+        default: ''
+      offline_provenance_archive_sha:
+        description: 'Approved ZIP SHA256 (lowercase hexadecimal)'
+        required: false
+        type: string
+        default: ''
+      offline_provenance_subject_sha:
+        description: 'Approved Setup SHA256 (lowercase hexadecimal)'
+        required: false
+        type: string
+        default: ''
+      forward_engine_native:
+        description: 'Run actual forward native lifecycle; with attestation, consume the signed build in a separate VM'
+        required: false
+        type: boolean
+        default: false
+      forward_engine_attestation:
+        description: 'R1058: attest exact forward build bytes (public provenance metadata only, no release)'
+        required: false
+        type: boolean
+        default: false
+      forward_engine_candidate_sha:
+        description: 'Exact reviewed feature SHA for private Windows 1.5.8 shared engine build only'
+        required: false
+        type: string
+        default: ''
+      native_candidate_sha:
+        description: 'Exact reviewed feature HEAD for isolated R846 native Windows candidate QA (no release)'
+        required: false
+        type: string
+        default: ''
+      native_failure_candidate_sha:
+        description: 'Reviewed exact SHA: real native Windows Inno postinstall failure, ephemeral VM only'
+        required: false
+        type: string
+        default: ''
+      native_broker_recovery_candidate_sha:
+        description: 'Reviewed exact SHA: R982 actual Inno failure + common broker native restoration (ephemeral VM only)'
+        required: false
+        type: string
+        default: ''
+      native_broker_exact_private_forward:
+        description: 'R1049: exact private 1.5.7 to 1.5.8 native failure and shared VM fixture compensation; reviewed process-exit and protected scheduling modes'
+        required: false
+        type: boolean
+        default: false
+      native_broker_crash_recovery:
+        description: 'R983: abrupt broker child exit after actual Inno failure, then cold recovery (VM-only)'
+        required: false
+        type: boolean
+        default: false
+      native_broker_native_preimage:
+        description: 'R984: compare selected native SCM/registry/ACL metadata and hold exact old media during crash recovery (VM only)'
+        required: false
+        type: boolean
+        default: false
+      native_broker_registrar_exit:
+        description: 'R994 QA-only: separate registrar exits after OS Task Scheduler registers protected recovery'
+        required: false
+        type: boolean
+        default: false
+      native_broker_os_scheduled_recovery:
+        description: 'R993 QA-only: Windows Task Scheduler S4U starts exact native recovery with prior-media pin, never physical'
+        required: false
+        type: boolean
+        default: false
+      native_broker_protected_recovery_media:
+        description: 'R992: protected prior installer in reviewed VM (crash required; legacy metadata or exact-forward mode)'
+        required: false
+        type: boolean
+        default: false
+      native_exact_157_baseline_sha:
+        description: 'R1044: exact private original 1.5.7 build and Inno native-state reinstall comparison, disposable VM only'
+        required: false
+        type: string
+        default: ''
+      linux_guard_partial_candidate_sha:
+        description: 'Exact reviewed feature SHA: real production Linux guard timer after partial protected update (VM only)'
+        required: false
+        type: string
+        default: ''
+      linux_shared_runtime:
+        description: 'Use the exact reviewed shared-engine bootstrap in the disposable Linux VM'
+        required: false
+        type: boolean
+        default: false
+      linux_bootstrap_candidate_sha:
+        description: 'Exact reviewed feature HEAD for isolated Linux bootstrap and lifecycle QA (no release)'
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -226,18 +337,18 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          sudo -n /usr/bin/env CI=true GITHUB_ACTIONS=true GITHUB_REPOSITORY="$GITHUB_REPOSITORY" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" RUNNER_TEMP="$RUNNER_TEMP" /usr/bin/python3 -B tests/r532_ephemeral_root_watchdog_contract.py arm
+          sudo -n /usr/bin/env CI=true GITHUB_ACTIONS=true GITHUB_REPOSITORY="$GITHUB_REPOSITORY" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" RUNNER_TEMP="$RUNNER_TEMP" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" GITHUB_REF="$GITHUB_REF" R989_ROOT_PARTIAL_CRASH="${{ github.event_name == 'push' && github.ref == 'refs/heads/feature/universal-install-engine' && '1' || '0' }}" /usr/bin/python3 -B tests/r532_ephemeral_root_watchdog_contract.py arm
       - name: Independent process verifies timed root and user rollback after arm exits
         shell: bash
         run: |
           set -euo pipefail
-          sudo -n /usr/bin/env CI=true GITHUB_ACTIONS=true GITHUB_REPOSITORY="$GITHUB_REPOSITORY" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" RUNNER_TEMP="$RUNNER_TEMP" /usr/bin/python3 -B tests/r532_ephemeral_root_watchdog_contract.py verify
+          sudo -n /usr/bin/env CI=true GITHUB_ACTIONS=true GITHUB_REPOSITORY="$GITHUB_REPOSITORY" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" RUNNER_TEMP="$RUNNER_TEMP" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" GITHUB_REF="$GITHUB_REF" R989_ROOT_PARTIAL_CRASH="${{ github.event_name == 'push' && github.ref == 'refs/heads/feature/universal-install-engine' && '1' || '0' }}" /usr/bin/python3 -B tests/r532_ephemeral_root_watchdog_contract.py verify
 
   linux-rc1-native-guard-ephemeral:
     name: linux-rc1-native-guard-ephemeral
     needs: linux-independent-root-watchdog-ephemeral
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: R554 byte-pinned exact 27-file Linux candidate
@@ -260,7 +371,7 @@ jobs:
         run: |
           set -euo pipefail
           # Disposable hosted GitHub Ubuntu VM only, no human host mutations.
-          sudo -n /usr/bin/env CI=true GITHUB_ACTIONS=true GITHUB_REPOSITORY="$GITHUB_REPOSITORY" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" RUNNER_TEMP="$RUNNER_TEMP" /usr/bin/python3 -B tests/r554_native_guard_ephemeral_contract.py
+          sudo -n /usr/bin/env CI=true GITHUB_ACTIONS=true GITHUB_REPOSITORY="$GITHUB_REPOSITORY" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" RUNNER_TEMP="$RUNNER_TEMP" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" GITHUB_REF="$GITHUB_REF" GITHUB_SHA="$GITHUB_SHA" R990_EXPECTED_SHA="${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/feature/universal-install-engine' && inputs.linux_guard_partial_candidate_sha == github.sha && github.sha || '' }}" DIM_R990_TIMER_PARTIAL="${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/feature/universal-install-engine' && inputs.linux_guard_partial_candidate_sha == github.sha && 'true' || 'false' }}" /usr/bin/python3 -B tests/r554_native_guard_ephemeral_contract.py
 
   linux-rc1-native-wrapper-ephemeral:
     name: linux-rc1-native-wrapper-ephemeral
@@ -642,39 +753,231 @@ jobs:
     name: linux-r782-root-owned-bootstrap-ephemeral
     # Actual UID 0 on a fresh original-repository GitHub VM ONLY.
     # Never run this job on a user's machine, a fork, or a tag release.
-    if: (github.event_name == 'workflow_dispatch' || github.event_name == 'push') && github.repository == 'GOD13emad/DirectInternetMethod' && github.ref == 'refs/heads/prep/r803-forward-156-native-gates'
+    if: github.repository == 'GOD13emad/DirectInternetMethod' && (((github.event_name == 'workflow_dispatch' || github.event_name == 'push') && github.ref == 'refs/heads/prep/r803-forward-156-native-gates') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/feature/universal-install-engine' && inputs.linux_bootstrap_candidate_sha != '' && inputs.linux_bootstrap_candidate_sha == github.sha))
+    env:
+      R962_EXPECTED_SHA: ${{ inputs.linux_bootstrap_candidate_sha }}
+      R1005_SHARED_RUNTIME: ${{ inputs.linux_shared_runtime && 'true' || 'false' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     permissions:
       contents: read
       actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Rebuild frozen candidate and verify trusted manifest source bytes
         shell: bash
         run: |
           set -euo pipefail
           python3 -B build_linux_package.py
           printf '%s  %s\n' '298C4D3B9AE5C8B0709EDFFCAE665FB66A84A47BBDB2564E4E92356903738FCD' 'delivery/DirectInternetMethod_1.5.7_Linux_x86_64.zip' | sha256sum --check --status
+          if [ "$GITHUB_REF" = refs/heads/feature/universal-install-engine ]; then
+            test "$GITHUB_EVENT_NAME" = workflow_dispatch
+            test "$R962_EXPECTED_SHA" = "$GITHUB_SHA"
+            printf '%s  %s\n' '452D7BF28865A376B25EA7B87BDDCD73BA66A406BE1C90B6A45B7AD09F5ACBA4' 'tools/security/privileged_entry.py' | sha256sum --check --status
+          else
           printf '%s  %s\n' 'D0181C15C54B90A3B6E03FBFBE32148341037AB60CF4D6788B6A72140304340F' 'tools/security/privileged_entry.py' | sha256sum --check --status
-      - name: Real root-owned bootstrap staged freeze and bad-manifest fail closed
+          fi
+      - name: Build and verify exact shared bootstrap before root provisioning
+        if: inputs.linux_shared_runtime && github.ref == 'refs/heads/feature/universal-install-engine' && github.event_name == 'workflow_dispatch'
         shell: bash
         run: |
           set -euo pipefail
-          # Test only; PKEXEC_UID is simulated, and no product install runs.
-          sudo -n /usr/bin/env CI=true GITHUB_ACTIONS=true GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_REF="$GITHUB_REF" GITHUB_SHA="$GITHUB_SHA" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" RUNNER_TEMP="$RUNNER_TEMP" /usr/bin/python3 -B tests/r782_hosted_trusted_entry_ephemeral.py
+          test "$R962_EXPECTED_SHA" = "$GITHUB_SHA"
+          python3 -B tools/build_linux_trusted_runtime.py --output delivery/r1005-shared-bootstrap
+          printf '%s  %s\n' 'd25d4bad07191a40697c897a5ee16fa2d1c4607a2260aa0f5c3a88dbc3909a29' 'delivery/r1005-shared-bootstrap/privileged_entry.py' | sha256sum --check
+      - name: Install standard desktop prerequisites on disposable reviewed VM
+        if: github.ref == 'refs/heads/feature/universal-install-engine' && github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo -n apt-get update -q
+          sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 pkexec polkitd nftables iproute2 curl
+      - name: R1025 real hosted root-owned handle-bound replay writer (fixture only)
+        if: inputs.linux_shared_runtime && github.ref == 'refs/heads/feature/universal-install-engine' && github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$R962_EXPECTED_SHA" = "$GITHUB_SHA"
+          python3 -B - <<'PY'
+          # Verify every Python file executed by root matches the checked-out
+          # reviewed Git tree BEFORE running source as UID0.
+          import os, pathlib, subprocess
+          paths = ("tests/r1025_hosted_root_fd_replay_qa.py",
+                   "tests/r1026_hosted_polkit_peer_ledger_qa.py",
+                   "installer_engine/linux_protected_admission.py",
+                   "installer_engine/linux_polkit_authorization.py",
+                   "installer_engine/linux_peer_credential.py",
+                   "tests/test_engine_broker_intent.py",
+                   "installer_engine/linux_protected_replay.py",
+                   "installer_engine/broker_replay.py",
+                   "installer_engine/broker_intent.py",
+                   "installer_engine/linux_trusted_fd.py",
+                   "installer_engine/engine.py",
+                   "installer_engine/native_plan.py",
+                   "installer_engine/universal_install.py",
+                   "tests/r1036_hosted_root_broker_bound_qa.py",
+                   "tests/test_engine_universal_install.py")
+          for rel in paths:
+              observed = pathlib.Path(rel).read_bytes().replace(b"\r\n", b"\n")
+              tracked = subprocess.run(
+                  ["/usr/bin/git", "show", os.environ["GITHUB_SHA"] + ":" + rel],
+                  check=True, capture_output=True, timeout=8).stdout
+              assert observed == tracked, "R1025_ROOT_EXECUTABLE_GIT_SOURCE_DRIFT:" + rel
+          print("R1025_DISPOSABLE_UID0_EXECUTABLES_MATCH_EXACT_GIT_COMMIT")
+          PY
+          sudo -n /usr/bin/env CI=true GITHUB_ACTIONS=true GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_REF="$GITHUB_REF" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" R962_EXPECTED_SHA="$R962_EXPECTED_SHA" GITHUB_SHA="$GITHUB_SHA" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" /usr/bin/python3 -B tests/r1025_hosted_root_fd_replay_qa.py | tee delivery/r1025-root-replay-evidence.json
+          python3 -B - <<'PY'
+          import json, pathlib, os
+          proof = json.loads(pathlib.Path("delivery/r1025-root-replay-evidence.json").read_bytes())
+          assert proof["source"] == os.environ["GITHUB_SHA"]
+          assert proof["status"] == "PASS_REAL_ROOT_FD_FSYNCED_REPLAY_LEDGER_ONLY"
+          assert proof["root_owned_0700_directory"] is True
+          assert proof["flock_concurrent_process_refused"] is True
+          assert proof["restart_after_durable_reserve"] is True
+          assert proof["duplicate_request_id_refused"] is True
+          assert proof["moved_directory_rejected"] is True
+          assert proof["world_writable_ledger_refused"] is True
+          assert proof["hardlinked_ledger_refused"] is True
+          for name in ("publisher_authenticated", "polkit_authorized",
+                       "privileged_broker_implemented", "native_product_installation_accepted",
+                       "physical_machine_touched", "hardware_power_cut_tested"):
+              assert proof[name] is False,(name,proof[name])
+          print("R1025_LINUX_NATIVE_PROTECTED_LEDGER_ADAPTER_FIXTURE_ACCEPTED_ONLY")
+          PY
+          test ! -e /run/dim-r1025-root-fd-replay-qa
+          test ! -e /run/dim-r1025-root-fd-replay-qa-moved
+
+      - name: R1026 real OS polkit nonroot socket peer to protected replay (fixture only)
+        if: inputs.linux_shared_runtime && github.ref == 'refs/heads/feature/universal-install-engine' && github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$R962_EXPECTED_SHA" = "$GITHUB_SHA"
+          sudo -n /usr/bin/env CI=true GITHUB_ACTIONS=true GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_REF="$GITHUB_REF" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" R962_EXPECTED_SHA="$R962_EXPECTED_SHA" GITHUB_SHA="$GITHUB_SHA" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" /usr/bin/python3 -B tests/r1026_hosted_polkit_peer_ledger_qa.py | tee delivery/r1026-peer-polkit-evidence.json
+          python3 -B - <<'PY'
+          import json, pathlib, os
+          proof = json.loads(pathlib.Path("delivery/r1026-peer-polkit-evidence.json").read_bytes())
+          assert proof["source"] == os.environ["GITHUB_SHA"]
+          assert proof["status"] == "PASS_REAL_NONROOT_UNIX_PEER_POLKIT_ROOT_FD_LEDGER_FIXTURE"
+          assert proof["kernel_socket_peers"] == 1
+          assert proof["nonroot_client_uid"] > 0
+          for name in ("out_of_band_policy_mismatch_rejected",
+                       "kernel_peer_uid_mismatch_rejected",
+                       "uninstalled_action_rejected_before_write",
+                       "real_pkcheck_allowed_fixture",
+                       "pidfd_subject_alive_during_reservation",
+                       "atomic_replay_request_reserved",
+                       "duplicate_ipc_request_rejected",
+                       "synthetic_request_id_tombstoned",
+                       "root_policy_file_retired_after_qa",
+                       "vendor_policy_action_retired_after_qa"):
+              assert proof[name] is True,(name,proof[name])
+          for name in ("publisher_authenticated",
+                       "production_polkit_action_accepted",
+                       "installed_broker_trust_proven",
+                       "privileged_broker_implemented",
+                       "native_product_installation_accepted",
+                       "physical_machine_touched", "hardware_power_cut_tested"):
+              assert proof[name] is False,(name,proof[name])
+          print("R1026_REAL_KERNEL_PEER_POLKIT_ROOT_FD_REPLAY_FIXTURE_PASS")
+          PY
+          test ! -e /run/dim-r1026-peer-binding-qa
+          test ! -e /run/dim-r1026-peer-binding-fixture.sock
+          test ! -e /usr/share/polkit-1/actions/org.directinternetmethod.r1026.policy
+
+      - name: R1036 exact protected root-ledger through SAME common engine (fixture only)
+        if: inputs.linux_shared_runtime && github.ref == 'refs/heads/feature/universal-install-engine' && github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$R962_EXPECTED_SHA" = "$GITHUB_SHA"
+          # The preceding root-job SHA gate authenticates all imported files,
+          # including this runner and the common portable coordinator.
+          sudo -n /usr/bin/env CI=true GITHUB_ACTIONS=true GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_REF="$GITHUB_REF" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" R962_EXPECTED_SHA="$R962_EXPECTED_SHA" GITHUB_SHA="$GITHUB_SHA" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" /usr/bin/python3 -B tests/r1036_hosted_root_broker_bound_qa.py | tee delivery/r1036-root-broker-bound-evidence.json
+          python3 -B - <<'PY'
+          import json, pathlib, os
+          proof = json.loads(pathlib.Path("delivery/r1036-root-broker-bound-evidence.json").read_bytes())
+          assert proof["source"] == os.environ["GITHUB_SHA"]
+          assert proof["status"] == "R1036_ROOT_FD_BROKER_COMMON_ENGINE_PASS_FIXTURE"
+          assert proof["protected_root_mode"] == "0700"
+          assert proof["root_native_ledger_used_ids"] == 2
+          for name in ("protected_fd_fsync_store_used",
+                       "one_broker_state_machine_reused",
+                       "same_cross_platform_transaction_engine_reused",
+                       "one_successful_fixture_install_then_replay_denied",
+                       "one_failed_fixture_native_apply_recovered_after_fd_reopen"):
+              assert proof[name] is True,(name,proof[name])
+          for name in ("publisher_authenticated",
+                       "polkit_authorized_this_invocation",
+                       "privileged_broker_implemented",
+                       "native_product_installation_accepted",
+                       "physical_machine_touched", "hardware_power_cut_tested"):
+              assert proof[name] is False,(name,proof[name])
+          print("R1036_ROOT_FD_COMMON_BROKER_PORT_NOT_PRODUCT_AUTHORITY_PASS")
+          PY
+          test ! -e /run/dim-r1036-root-broker-bound-qa
+
+      - name: Real root-owned bootstrap admission and reviewed fresh lifecycle
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Test only; PKEXEC_UID simulated. Reviewed feature runs native install/remove without starting product units.
+          sudo -n /usr/bin/env CI=true GITHUB_ACTIONS=true GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_REF="$GITHUB_REF" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" R962_EXPECTED_SHA="$R962_EXPECTED_SHA" R1005_SHARED_RUNTIME="$R1005_SHARED_RUNTIME" GITHUB_SHA="$GITHUB_SHA" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" RUNNER_TEMP="$RUNNER_TEMP" /usr/bin/python3 -B tests/r782_hosted_trusted_entry_ephemeral.py
+
+      - name: Retain the exact tested administrator-local Linux delivery candidate
+        if: github.ref == 'refs/heads/feature/universal-install-engine' && github.event_name == 'workflow_dispatch' && !inputs.linux_shared_runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          candidate="$(mktemp -d "$RUNNER_TEMP/dim-linux-reviewed.XXXXXXXX")"
+          install -m 0644 tools/security/privileged_entry.py "$candidate/privileged_entry.py"
+          install -m 0644 delivery/DirectInternetMethod_1.5.7_Linux_x86_64.zip "$candidate/DirectInternetMethod_1.5.7_Linux_x86_64.zip"
+          install -m 0644 docs/SECURITY_TRUSTED_ENTRY_R781.md "$candidate/BOOTSTRAP-ADMIN.md"
+          cd "$candidate"
+          printf '%s  %s\n' '452D7BF28865A376B25EA7B87BDDCD73BA66A406BE1C90B6A45B7AD09F5ACBA4' privileged_entry.py '298C4D3B9AE5C8B0709EDFFCAE665FB66A84A47BBDB2564E4E92356903738FCD' DirectInternetMethod_1.5.7_Linux_x86_64.zip > SHA256SUMS.txt
+          sha256sum --check SHA256SUMS.txt
+          printf '%s\n' "$GITHUB_SHA" > SOURCE_COMMIT.txt
+          echo "R965_CANDIDATE_DIR=$candidate" >> "$GITHUB_ENV"
+      - name: Upload tested Linux candidate (QA only, no release)
+        if: github.ref == 'refs/heads/feature/universal-install-engine' && github.event_name == 'workflow_dispatch' && !inputs.linux_shared_runtime
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: linux-v157-reviewed-bootstrap-${{ github.run_id }}
+          path: ${{ env.R965_CANDIDATE_DIR }}
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload exact tested shared-runtime QA candidate
+        if: inputs.linux_shared_runtime && github.ref == 'refs/heads/feature/universal-install-engine' && github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: linux-v157-shared-bootstrap-qa-${{ github.run_id }}
+          path: |
+            delivery/r1005-shared-bootstrap/
+            delivery/DirectInternetMethod_1.5.7_Linux_x86_64.zip
+            delivery/r1025-root-replay-evidence.json
+            delivery/r1026-peer-polkit-evidence.json
+            delivery/r1036-root-broker-bound-evidence.json
+          if-no-files-found: error
+          retention-days: 7
 
   windows-private-r846-native:
     name: windows-private-r846-native
-    if: github.event_name == 'push' && github.repository == 'GOD13emad/DirectInternetMethod' && github.ref == 'refs/heads/prep/r846-forward-157-native-gates'
+    if: github.repository == 'GOD13emad/DirectInternetMethod' && ((github.event_name == 'push' && github.ref == 'refs/heads/prep/r846-forward-157-native-gates') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/feature/universal-install-engine' && inputs.native_candidate_sha != '' && inputs.native_candidate_sha == github.sha))
     needs: windows-source
     runs-on: windows-2025
     timeout-minutes: 75
+    env:
+      R951_EXPECTED_SHA: ${{ inputs.native_candidate_sha }}
     permissions:
       contents: read
       actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6
         with:
           dotnet-version: '10.0.x'
@@ -707,6 +1010,668 @@ jobs:
           name: r846-windows-v157-private-verified-${{ github.run_id }}
           path: delivery/DirectInternetMethod_1.5.7_Windows_Setup.exe
           if-no-files-found: error
+          retention-days: 7
+
+  windows-forward-engine-build:
+    name: windows-forward-engine-candidate
+    outputs:
+      archive-id: ${{ steps.forward_archive.outputs.artifact-id }}
+      archive-digest: ${{ steps.forward_archive.outputs.artifact-digest }}
+    if: github.repository == 'GOD13emad/DirectInternetMethod' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/feature/universal-install-engine' && inputs.forward_engine_candidate_sha != '' && inputs.forward_engine_candidate_sha == github.sha
+    runs-on: windows-2025
+    timeout-minutes: 75
+    env:
+      R951_EXPECTED_SHA: ${{ inputs.forward_engine_candidate_sha }}
+      PYTHONDONTWRITEBYTECODE: '1'
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.11'
+      - name: Install existing pinned freezer
+        run: python -m pip install --disable-pip-version-check --no-input "pyinstaller==6.22.3"
+      - name: Build private forward candidate with same product identity
+        shell: pwsh
+        run: |
+          & pwsh -NoProfile -NonInteractive -File tests/r846_windows_candidate_hosted_build.ps1 -ForwardVersion 1.5.8
+          if($LASTEXITCODE -ne 0){throw 'FORWARD_ENGINE_BUILD_FAILED'}
+      - name: Retain build evidence (no installation or release acceptance)
+        id: forward_archive
+        if: success()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-forward-engine-v158-build-only-${{ github.run_id }}
+          path: |
+            delivery/DirectInternetMethod_1.5.8_Windows_Setup.exe
+            windows/manifest.json
+            ${{ runner.temp }}/DIM_FORWARD_ENGINE_NATIVE/BUILD_FORWARD.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Validate the exact built candidate native lifecycle from original private 1.5.7
+        if: inputs.forward_engine_native && !inputs.forward_engine_attestation
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          & pwsh -NoProfile -NonInteractive -File tests/r846_windows_native_rollback.ps1 -ForwardVersion 1.5.8 -ExactPrivateBaseline
+          if($LASTEXITCODE -ne 0){throw 'FORWARD_ENGINE_NATIVE_LIFECYCLE_FAILED'}
+      - name: Retain native lifecycle receipt
+        if: always() && inputs.forward_engine_native && !inputs.forward_engine_attestation
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-forward-engine-v158-native-${{ github.run_id }}
+          path: ${{ runner.temp }}/DIM_FORWARD_ENGINE_NATIVE/NATIVE_FORWARD.json
+          if-no-files-found: warn
+          retention-days: 7
+
+  windows-forward-engine-provenance:
+    name: windows-forward-engine-provenance
+    outputs:
+      subject-digest: ${{ steps.bind.outputs.subject_digest }}
+      manifest-sha: ${{ steps.bind.outputs.manifest_sha }}
+    # Deliberately separate from build execution: no repository checkout, no
+    # native installer execution, no release or package write permissions.
+    if: github.repository == 'GOD13emad/DirectInternetMethod' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/feature/universal-install-engine' && inputs.forward_engine_attestation && inputs.forward_engine_candidate_sha == github.sha
+    needs: windows-forward-engine-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Require nonempty exact archive outputs before download
+        shell: bash
+        env:
+          ARCHIVE_ID: ${{ needs.windows-forward-engine-build.outputs.archive-id }}
+          ARCHIVE_DIGEST: ${{ needs.windows-forward-engine-build.outputs.archive-digest }}
+        run: |
+          set -euo pipefail
+          [[ "$ARCHIVE_ID" =~ ^[0-9]+$ && "$ARCHIVE_DIGEST" =~ ^[a-f0-9]{64}$ ]]
+      - name: Download exact immutable artifact from this run only
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.windows-forward-engine-build.outputs.archive-id }}
+          path: ${{ runner.temp }}/DIM_R1058_PROVENANCE
+          digest-mismatch: error
+      - name: Bind exact build artifact without executing it
+        id: bind
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARCHIVE_ID: ${{ needs.windows-forward-engine-build.outputs.archive-id }}
+          ARCHIVE_DIGEST: ${{ needs.windows-forward-engine-build.outputs.archive-digest }}
+        run: |
+          set -euo pipefail
+          python3 -I -S -B - <<'PY'
+          import hashlib, json, os, re, subprocess
+          from pathlib import Path
+          def require(ok, label):
+              if not ok:
+                  raise SystemExit(label)
+          def unique(pairs):
+              result = {}
+              for k, v in pairs:
+                  require(k not in result, "R1058_DUPLICATE_JSON_KEY")
+                  result[k] = v
+              return result
+          e = os.environ
+          require(e["GITHUB_REPOSITORY"] == "GOD13emad/DirectInternetMethod"
+                  and e["GITHUB_EVENT_NAME"] == "workflow_dispatch"
+                  and e["GITHUB_REF"] == "refs/heads/feature/universal-install-engine"
+                  and e["RUNNER_ENVIRONMENT"] == "github-hosted"
+                  and re.fullmatch(r"[a-f0-9]{40}", e["GITHUB_SHA"])
+                  and re.fullmatch(r"[0-9]+", e["ARCHIVE_ID"])
+                  and re.fullmatch(r"[a-f0-9]{64}", e["ARCHIVE_DIGEST"]),
+                  "R1058_EXACT_REVIEWED_SOURCE_REQUIRED")
+          a = json.loads(subprocess.check_output(
+              ["gh", "api", "repos/GOD13emad/DirectInternetMethod/actions/artifacts/" + e["ARCHIVE_ID"]]),
+              object_pairs_hook=unique)
+          require(str(a["id"]) == e["ARCHIVE_ID"] and not a["expired"]
+                  and a["name"] == "windows-forward-engine-v158-build-only-" + e["GITHUB_RUN_ID"]
+                  and str(a["workflow_run"]["id"]) == e["GITHUB_RUN_ID"]
+                  and a["workflow_run"]["head_sha"] == e["GITHUB_SHA"]
+                  and a["digest"] == "sha256:" + e["ARCHIVE_DIGEST"],
+                  "R1058_ARTIFACT_IDENTITY_DRIFT")
+          root = Path(e["RUNNER_TEMP"]) / "DIM_R1058_PROVENANCE"
+          require(root.is_dir() and not root.is_symlink(), "R1058_ARTIFACT_ROOT")
+          files = {}
+          for node in root.rglob("*"):
+              require(not node.is_symlink(), "R1058_ARTIFACT_LINK")
+              require(all(re.fullmatch(r"[a-zA-Z0-9_.-]+", part)
+                          for part in node.relative_to(root).parts),
+                      "R1058_ARTIFACT_PATH_SCOPE")
+              if node.is_dir():
+                  continue
+              require(node.is_file() and node.name not in files
+                      and node.name in ("DirectInternetMethod_1.5.8_Windows_Setup.exe", "BUILD_FORWARD.json", "manifest.json"),
+                      "R1058_ARTIFACT_MEMBER_SCOPE")
+              files[node.name] = node
+          require(len(files) == 3, "R1058_ARTIFACT_MEMBER_COUNT")
+          setup = files["DirectInternetMethod_1.5.8_Windows_Setup.exe"]
+          receipt = files["BUILD_FORWARD.json"]
+          manifest = files["manifest.json"]
+          require(0 < receipt.stat().st_size <= 65536
+                  and 0 < manifest.stat().st_size <= 1048576
+                  and 50_000_000 <= setup.stat().st_size <= 250_000_000,
+                  "R1058_ARTIFACT_SIZE")
+          r = json.loads(receipt.read_bytes(), object_pairs_hook=unique)
+          with setup.open("rb") as f:
+              sha = hashlib.file_digest(f, "sha256").hexdigest()
+          require(r["head"] == e["GITHUB_SHA"] and r["version"] == "1.5.8"
+                  and r["status"] == "PASS_PRIVATE_FORWARD_ENGINE_BUILD_ONLY"
+                  and r["unsigned"] is True and r["publicReleaseUnchanged"] is True
+                  and r["installerBytes"] == setup.stat().st_size
+                  and r["installerSha"] == sha.upper(),
+                  "R1058_BUILD_RECEIPT_MISMATCH")
+          mb = manifest.read_bytes()
+          manifest_sha = hashlib.sha256(mb).hexdigest()
+          m = json.loads(mb, object_pairs_hook=unique)
+          require(r["manifestSha"] == manifest_sha.upper()
+                  and m["version"] == r["version"] and type(m["files"]) is list
+                  and len(m["files"]) == r["manifestCount"],
+                  "R1059_BUILD_MANIFEST_MISMATCH")
+          with open(e["GITHUB_OUTPUT"], "a") as out:
+              print("subject_digest=sha256:" + sha, file=out)
+              print("setup_path=" + str(setup), file=out)
+              print("manifest_sha=" + manifest_sha, file=out)
+          print("R1058_BOUND_EXACT_BUILD_SHA256=" + sha)
+          PY
+      - name: Attest only the verified forward Setup digest
+        id: attest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: DirectInternetMethod_1.5.8_Windows_Setup.exe
+          subject-digest: ${{ steps.bind.outputs.subject_digest }}
+          push-to-registry: false
+          create-storage-record: false
+      - name: Verify signature and strict provenance policy with negative controls
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SETUP: ${{ steps.bind.outputs.setup_path }}
+          SUBJECT_DIGEST: ${{ steps.bind.outputs.subject_digest }}
+          MANIFEST_SHA: ${{ steps.bind.outputs.manifest_sha }}
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          set -euo pipefail
+          common=(--repo GOD13emad/DirectInternetMethod --source-ref refs/heads/feature/universal-install-engine --deny-self-hosted-runners --bundle "$BUNDLE")
+          signer=GOD13emad/DirectInternetMethod/.github/workflows/ci.yml
+          verify() {
+            gh attestation verify "$1" "${common[@]}" --signer-workflow "$2" --source-digest "$3"
+          }
+          verify "$SETUP" "$signer" "$GITHUB_SHA"
+          if verify "$SETUP" "$signer" 0000000000000000000000000000000000000000; then
+            echo R1058_WRONG_SOURCE_ACCEPTED >&2; exit 1
+          fi
+          if verify "$SETUP" GOD13emad/DirectInternetMethod/.github/workflows/not-the-signer.yml "$GITHUB_SHA"; then
+            echo R1058_WRONG_WORKFLOW_ACCEPTED >&2; exit 1
+          fi
+          printf 'R1058 deliberate non-subject bytes' > "$RUNNER_TEMP/R1058_NOT_SUBJECT"
+          if verify "$RUNNER_TEMP/R1058_NOT_SUBJECT" "$signer" "$GITHUB_SHA"; then
+            echo R1058_WRONG_SUBJECT_ACCEPTED >&2; exit 1
+          fi
+          rm -- "$RUNNER_TEMP/R1058_NOT_SUBJECT"
+          verify "$SETUP" "$signer" "$GITHUB_SHA"
+          python3 -I -S -B - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          e = os.environ
+          with open(e["SETUP"], "rb") as f:
+              digest = "sha256:" + hashlib.file_digest(f, "sha256").hexdigest()
+          if digest != e["SUBJECT_DIGEST"]:
+              raise SystemExit("R1058_POSTFLIGHT_SUBJECT_DRIFT")
+          receipt = dict(schema=1, source=e["GITHUB_SHA"], run=e["GITHUB_RUN_ID"],
+                         subject_digest=digest, manifest_sha256=e["MANIFEST_SHA"],
+                         verification="PASS_GITHUB_BUILD_PROVENANCE_ONLY",
+                         wrong_source_denied=True, wrong_workflow_denied=True, wrong_subject_denied=True,
+                         native_production_broker_accepted=False, native_full_preimage_accepted=False,
+                         publisher_owner_policy_accepted=False, public_release_accepted=False)
+          Path(e["RUNNER_TEMP"], "R1058_PROVENANCE.json").write_text(json.dumps(receipt, sort_keys=True))
+          PY
+      - name: Retain provenance verification receipt only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: r1058-forward-provenance-${{ github.run_id }}
+          path: ${{ runner.temp }}/R1058_PROVENANCE.json
+          if-no-files-found: error
+          retention-days: 14
+
+  windows-forward-engine-attested-native:
+    name: windows-forward-engine-attested-native
+    # One immutable artifact: consume verified bytes only after provenance job.
+    if: github.repository == 'GOD13emad/DirectInternetMethod' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/feature/universal-install-engine' && inputs.forward_engine_attestation && inputs.forward_engine_native && inputs.forward_engine_candidate_sha == github.sha
+    needs: [windows-forward-engine-build, windows-forward-engine-provenance]
+    runs-on: windows-2025
+    timeout-minutes: 65
+    permissions:
+      contents: read
+      actions: read
+      attestations: read
+    env:
+      R951_EXPECTED_SHA: ${{ inputs.forward_engine_candidate_sha }}
+      PYTHONDONTWRITEBYTECODE: '1'
+      R1059_ARCHIVE_ID: ${{ needs.windows-forward-engine-build.outputs.archive-id }}
+      R1059_ARCHIVE_DIGEST: ${{ needs.windows-forward-engine-build.outputs.archive-digest }}
+      R1059_ATTESTED_SUBJECT: ${{ needs.windows-forward-engine-provenance.outputs.subject-digest }}
+      R1059_ATTESTED_MANIFEST_SHA: ${{ needs.windows-forward-engine-provenance.outputs.manifest-sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.11'
+      - name: Require exact immutable artifact outputs
+        shell: pwsh
+        run: |
+          if($env:R1059_ARCHIVE_ID -cnotmatch '^[0-9]+$' -or
+             $env:R1059_ARCHIVE_DIGEST -cnotmatch '^[a-f0-9]{64}$' -or
+             $env:R1059_ATTESTED_SUBJECT -cnotmatch '^sha256:[a-f0-9]{64}$' -or
+             $env:R1059_ATTESTED_MANIFEST_SHA -cnotmatch '^[a-f0-9]{64}$' -or
+             (Test-Path -LiteralPath (Join-Path $env:RUNNER_TEMP 'DIM_FORWARD_ENGINE_NATIVE'))){
+            throw 'R1059_FRESH_ATTESTED_ARTIFACT_REQUIRED'
+          }
+      - name: Download the SAME exact attested build artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.windows-forward-engine-build.outputs.archive-id }}
+          path: ${{ runner.temp }}/DIM_FORWARD_ENGINE_NATIVE
+          digest-mismatch: error
+      - name: Verify via independent API lookup and run existing exact native lifecycle
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          & pwsh -NoProfile -NonInteractive -File tests/r846_windows_native_rollback.ps1 -ForwardVersion 1.5.8 -ExactPrivateBaseline -AttestedForwardArtifact
+          if($LASTEXITCODE -ne 0){throw 'R1059_ATTESTED_NATIVE_LIFECYCLE_FAILED'}
+      - name: Retain attested native lifecycle receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-forward-engine-v158-native-${{ github.run_id }}
+          path: ${{ runner.temp }}/DIM_FORWARD_ENGINE_NATIVE/NATIVE_FORWARD.json
+          if-no-files-found: warn
+          retention-days: 7
+
+  windows-forward-offline-provenance:
+    name: windows-forward-offline-provenance
+    # Read-only consumer of a previously accepted immutable artifact.
+    # No checkout, build, install, new signing authority or owner trust provisioning.
+    if: github.repository == 'GOD13emad/DirectInternetMethod' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/feature/universal-install-engine' && inputs.offline_provenance_candidate_sha == github.sha && inputs.forward_engine_candidate_sha == ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+      attestations: read
+    env:
+      APPROVED_RUN: ${{ inputs.offline_provenance_run_id }}
+      APPROVED_SOURCE: ${{ inputs.offline_provenance_source_sha }}
+      APPROVED_ARTIFACT: ${{ inputs.offline_provenance_artifact_id }}
+      APPROVED_ARCHIVE: ${{ inputs.offline_provenance_archive_sha }}
+      APPROVED_SUBJECT: ${{ inputs.offline_provenance_subject_sha }}
+    steps:
+      - name: Require exact accepted run and immutable artifact before download
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 -I -S -B - <<'PY'
+          import json, os, re, subprocess
+          e = os.environ
+          def require(ok, label):
+              if not ok:
+                  raise SystemExit(label)
+          def api(path):
+              return json.loads(subprocess.check_output(["gh", "api", "repos/GOD13emad/DirectInternetMethod/" + path]))
+          require(e["GITHUB_REPOSITORY"] == "GOD13emad/DirectInternetMethod"
+                  and e["RUNNER_ENVIRONMENT"] == "github-hosted"
+                  and re.fullmatch(r"[0-9]{1,20}", e["APPROVED_RUN"])
+                  and re.fullmatch(r"[0-9]{1,20}", e["APPROVED_ARTIFACT"])
+                  and re.fullmatch(r"[a-f0-9]{40}", e["APPROVED_SOURCE"])
+                  and re.fullmatch(r"[a-f0-9]{64}", e["APPROVED_ARCHIVE"])
+                  and re.fullmatch(r"[a-f0-9]{64}", e["APPROVED_SUBJECT"]),
+                  "R1060_EXPLICIT_APPROVED_PINS_REQUIRED")
+          run = api("actions/runs/" + e["APPROVED_RUN"])
+          require(str(run["id"]) == e["APPROVED_RUN"] and run["head_sha"] == e["APPROVED_SOURCE"]
+                  and run["head_branch"] == "feature/universal-install-engine"
+                  and run["path"] == ".github/workflows/ci.yml"
+                  and run["event"] == "workflow_dispatch"
+                  and run["status"] == "completed" and run["conclusion"] == "success"
+                  and run["repository"]["full_name"] == run["head_repository"]["full_name"] == e["GITHUB_REPOSITORY"],
+                  "R1060_APPROVED_RUN_DRIFT")
+          jobs = api("actions/runs/" + e["APPROVED_RUN"] + "/jobs?per_page=100")
+          names = ("windows-forward-engine-candidate", "windows-forward-engine-provenance", "windows-forward-engine-attested-native")
+          for name in names:
+              matches = [j for j in jobs["jobs"] if j["name"] == name]
+              require(len(matches) == 1 and matches[0]["conclusion"] == "success",
+                      "R1060_ACCEPTED_NATIVE_AND_PROVENANCE_REQUIRED")
+          a = api("actions/artifacts/" + e["APPROVED_ARTIFACT"])
+          require(str(a["id"]) == e["APPROVED_ARTIFACT"] and not a["expired"]
+                  and a["name"] == "windows-forward-engine-v158-build-only-" + e["APPROVED_RUN"]
+                  and str(a["workflow_run"]["id"]) == e["APPROVED_RUN"]
+                  and a["workflow_run"]["head_sha"] == e["APPROVED_SOURCE"]
+                  and a["digest"] == "sha256:" + e["APPROVED_ARCHIVE"]
+                  and 50_000_000 <= a["size_in_bytes"] <= 200_000_000,
+                  "R1060_APPROVED_ARTIFACT_DRIFT")
+          print("R1060_APPROVED_EXISTING_BUILD_BOUND")
+          PY
+      - name: Download only the approved build from the accepted run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          repository: GOD13emad/DirectInternetMethod
+          run-id: ${{ inputs.offline_provenance_run_id }}
+          artifact-ids: ${{ inputs.offline_provenance_artifact_id }}
+          path: ${{ runner.temp }}/DIM_R1060_INPUT
+          digest-mismatch: error
+      - name: Bind exact existing bytes and retrieve standard TUF trust material
+        id: material
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 -I -S -B - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          e = os.environ
+          root = Path(e["RUNNER_TEMP"]) / "DIM_R1060_INPUT"
+          if not root.is_dir() or root.is_symlink():
+              raise SystemExit("R1060_UNSAFE_ROOT")
+          files = {}
+          nodes = 0
+          for node in root.rglob("*"):
+              nodes += 1
+              if nodes > 32 or any(not part or any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-" for c in part) for part in node.relative_to(root).parts):
+                  raise SystemExit("R1060_INPUT_TREE_SCOPE")
+              if node.is_symlink():
+                  raise SystemExit("R1060_UNSAFE_INPUT")
+              if node.is_dir():
+                  continue
+              if not node.is_file() or node.name in files or node.name not in ("DirectInternetMethod_1.5.8_Windows_Setup.exe", "BUILD_FORWARD.json", "manifest.json"):
+                  raise SystemExit("R1060_UNEXPECTED_INPUT")
+              files[node.name] = node
+          if len(files) != 3:
+              raise SystemExit("R1060_MISSING_INPUT")
+          setup = files["DirectInternetMethod_1.5.8_Windows_Setup.exe"]
+          build = files["BUILD_FORWARD.json"]
+          manifest = files["manifest.json"]
+          if not (50_000_000 <= setup.stat().st_size <= 200_000_000 and 0 < build.stat().st_size <= 65536 and 0 < manifest.stat().st_size <= 1048576):
+              raise SystemExit("R1060_INPUT_SIZE")
+          def unique(pairs):
+              result = {}
+              for k,v in pairs:
+                  if k in result:
+                      raise SystemExit("R1060_DUPLICATE_JSON_KEY")
+                  result[k] = v
+              return result
+          r = json.loads(build.read_bytes(), object_pairs_hook=unique)
+          with setup.open("rb") as f:
+              digest = hashlib.file_digest(f, "sha256").hexdigest()
+          if not (digest == e["APPROVED_SUBJECT"] == r["installerSha"].lower()
+                  and r["head"] == e["APPROVED_SOURCE"] and r["version"] == "1.5.8"
+                  and r["status"] == "PASS_PRIVATE_FORWARD_ENGINE_BUILD_ONLY"
+                  and r["unsigned"] is True and r["publicReleaseUnchanged"] is True
+                  and r["installerBytes"] == setup.stat().st_size
+                  and hashlib.sha256(manifest.read_bytes()).hexdigest() == r["manifestSha"].lower()):
+              raise SystemExit("R1060_BUILD_IDENTITY_DRIFT")
+          with open(e["GITHUB_OUTPUT"], "a") as out:
+              print("setup=" + str(setup), file=out)
+          PY
+          kit="$RUNNER_TEMP/DIM_R1060_KIT"
+          mkdir -m 700 "$kit"
+          cd "$kit"
+          # Official default TUF bootstrap. Never substitute arbitrary roots or mirrors.
+          gh attestation trusted-root > trusted_root.jsonl
+          setup="$(sed -n 's/^setup=//p' "$GITHUB_OUTPUT")"
+          test -f "$setup"
+          gh attestation download "$setup" --repo GOD13emad/DirectInternetMethod
+          bundle="sha256:$APPROVED_SUBJECT.jsonl"
+          test -s "$bundle"
+          mv -- "$bundle" bundle.jsonl
+          python3 -I -S -B - <<'PY'
+          from pathlib import Path
+          for name in ("trusted_root.jsonl", "bundle.jsonl"):
+              p = Path(name)
+              assert p.is_file() and not p.is_symlink() and 0 < p.stat().st_size <= 1048576
+          PY
+      - name: Actual offline signature verification in isolated network namespace
+        shell: bash
+        env:
+          SETUP: ${{ steps.material.outputs.setup }}
+        run: |
+          set -euo pipefail
+          kit="$RUNNER_TEMP/DIM_R1060_KIT"
+          scratch="$(mktemp -d "$RUNNER_TEMP/DIM_R1060_OFFLINE.XXXXXXXX")"
+          trap 'rm -rf -- "$scratch"' EXIT
+          ghbin="$(command -v gh)"
+          host_net="$(readlink /proc/self/ns/net)"
+          mkdir -m 700 "$scratch/home"
+          # This sudo is confined to creating a fresh network namespace on the disposable
+          # hosted runner; drop to the runner UID/GID before invoking the verifier.
+          sudo -n unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- /usr/bin/env -i HOME="$scratch/home" PATH=/usr/bin:/bin GH_CONFIG_DIR="$scratch/home/config" XDG_CACHE_HOME="$scratch/home/cache" /bin/bash -s -- "$ghbin" "$SETUP" "$kit" "$APPROVED_SOURCE" "$host_net" "$(id -u)" "$(id -g)" "$scratch" <<'OFFLINE'
+          set -euo pipefail
+          ghbin="$1"; setup="$2"; kit="$3"; source="$4"; host_net="$5"; uid="$6"; gid="$7"; scratch="$8"
+          export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+          # A new empty routing table need not render a header in /proc/net/route.
+          # Inspect actual links, routes and identity rather than its text line count.
+          python3 -I -S -B - "$host_net" "$uid" "$gid" <<'PY'
+          import json, os, subprocess, sys
+          def require(ok, label):
+              if not ok:
+                  raise SystemExit(label)
+          host_net, uid, gid = sys.argv[1:]
+          namespace = os.readlink("/proc/self/ns/net")
+          print("R1060_ISOLATION_OBSERVED", namespace, "uid", os.getuid(), "gid", os.getgid(), flush=True)
+          require(os.getuid() == int(uid) and os.getgid() == int(gid) and os.getuid() != 0,
+                  "R1060_RUNNER_IDENTITY_MISMATCH")
+          require(namespace != host_net, "R1060_NETWORK_NAMESPACE_NOT_ISOLATED")
+          require(not os.environ.get("GH_TOKEN") and not os.environ.get("GITHUB_TOKEN"),
+                  "R1060_TOKEN_NOT_CLEARED")
+          def ip(*args):
+              return json.loads(subprocess.check_output(["ip", "-j", *args]))
+          links = ip("link", "show")
+          v4 = ip("-4", "route", "show", "table", "all")
+          v6 = ip("-6", "route", "show", "table", "all")
+          print("R1060_ISOLATION_COUNTS", len(links), len(v4), len(v6), flush=True)
+          require(len(links) == 1 and links[0]["ifname"] == "lo" and "LOOPBACK" in links[0]["flags"]
+                  and "UP" not in links[0]["flags"], "R1060_EXTERNAL_OR_ACTIVE_LINK")
+          require(not v4 and not v6, "R1060_NONEMPTY_ROUTE_TABLE")
+          print("R1060_OFFLINE_ISOLATION_PASS", flush=True)
+          PY
+          flags=(--repo GOD13emad/DirectInternetMethod --signer-workflow GOD13emad/DirectInternetMethod/.github/workflows/ci.yml --source-ref refs/heads/feature/universal-install-engine --signer-digest "$source" --deny-self-hosted-runners --bundle "$kit/bundle.jsonl" --custom-trusted-root "$kit/trusted_root.jsonl" --predicate-type https://slsa.dev/provenance/v1)
+          verify() {
+            "$ghbin" attestation verify "$1" "${flags[@]}" --source-digest "$2"
+          }
+          verify "$setup" "$source"
+          if verify "$setup" 0000000000000000000000000000000000000000; then echo R1060_WRONG_SOURCE_ACCEPTED >&2; exit 1; fi
+          printf 'non-subject R1060 bytes' > "$scratch/other"
+          if verify "$scratch/other" "$source"; then echo R1060_WRONG_SUBJECT_ACCEPTED >&2; exit 1; fi
+          verify "$setup" "$source"
+          echo R1060_OFFLINE_SIGNATURE_AND_NEGATIVES_PASS
+          OFFLINE
+          python3 -I -S -B - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          e = os.environ
+          kit = Path(e["RUNNER_TEMP"]) / "DIM_R1060_KIT"
+          with open(e["SETUP"], "rb") as f:
+              if hashlib.file_digest(f, "sha256").hexdigest() != e["APPROVED_SUBJECT"]:
+                  raise SystemExit("R1060_POSTFLIGHT_SUBJECT_DRIFT")
+          pins = {name: hashlib.sha256((kit / name).read_bytes()).hexdigest()
+                  for name in ("trusted_root.jsonl", "bundle.jsonl")}
+          receipt = dict(schema=1, status="PASS_OFFLINE_GITHUB_BUILD_PROVENANCE_ONLY",
+                         accepted_run=e["APPROVED_RUN"], accepted_source=e["APPROVED_SOURCE"],
+                         artifact=e["APPROVED_ARTIFACT"], archive_sha256=e["APPROVED_ARCHIVE"],
+                         subject_sha256=e["APPROVED_SUBJECT"], offline_network_namespace=True,
+                         wrong_source_denied=True, wrong_subject_denied=True, kit_sha256=pins,
+                         owner_trust_root_provisioned=False, production_broker_accepted=False,
+                         public_release_accepted=False)
+          (kit / "R1060_OFFLINE.json").write_text(json.dumps(receipt, sort_keys=True))
+          PY
+      - name: Retain small public verification material, not the installer
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: r1060-offline-verification-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/DIM_R1060_KIT/trusted_root.jsonl
+            ${{ runner.temp }}/DIM_R1060_KIT/bundle.jsonl
+            ${{ runner.temp }}/DIM_R1060_KIT/R1060_OFFLINE.json
+          if-no-files-found: error
+          retention-days: 14
+
+  windows-r980-real-postinstall-failure:
+    name: windows-r980-real-product-postfailure-ephemeral
+    # This test actually installs DIM, but ONLY in a fresh original-repo
+    # hosted runner, on explicit workflow_dispatch for reviewed exact HEAD.
+    # No release, PR, push, self-hosted or physical host invocation.
+    if: github.repository == 'GOD13emad/DirectInternetMethod' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/feature/universal-install-engine' && inputs.native_failure_candidate_sha != '' && inputs.native_failure_candidate_sha == github.sha
+    needs: windows-source
+    runs-on: windows-2025
+    timeout-minutes: 65
+    env:
+      R951_EXPECTED_SHA: ${{ inputs.native_failure_candidate_sha }}
+      R980_EXPECTED_SHA: ${{ inputs.native_failure_candidate_sha }}
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build exact unchanged private v1.5.7 source installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          & pwsh -NoProfile -NonInteractive -File tests/r846_windows_candidate_hosted_build.ps1
+          if($LASTEXITCODE -ne 0){throw 'R980_EXACT_PRIVATE_BUILD_FAILED'}
+      - name: Force real Inno postinstall failure in separate QA script copy
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          & pwsh -NoProfile -NonInteractive -File tests/r980_windows_real_product_postfailure_vm.ps1
+          if($LASTEXITCODE -ne 0){throw 'R980_REAL_NATIVE_POSTFAILURE_EVIDENCE_FAILED'}
+      - name: Preserve negative real product evidence (not rollback acceptance)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: r980-real-product-inno-failure-${{ github.run_id }}
+          path: ${{ runner.temp }}/DIM_R980_REAL_POSTFAIL/R980_REAL_POSTFAIL.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  windows-r982-common-broker-native-compensation:
+    name: windows-r982-real-product-common-broker-vm
+    # VM-only first integration of actual DIM Inno into the SAME shared
+    # R981 transaction coordinator. Owner physical products are never touched.
+    if: github.repository == 'GOD13emad/DirectInternetMethod' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/feature/universal-install-engine' && inputs.native_broker_recovery_candidate_sha != '' && inputs.native_broker_recovery_candidate_sha == github.sha
+    needs: windows-source
+    runs-on: windows-2025
+    timeout-minutes: 65
+    env:
+      R951_EXPECTED_SHA: ${{ inputs.native_broker_recovery_candidate_sha }}
+      R980_EXPECTED_SHA: ${{ inputs.native_broker_recovery_candidate_sha }}
+      R982_EXPECTED_SHA: ${{ inputs.native_broker_recovery_candidate_sha }}
+      R1049_EXACT_PRIVATE_FORWARD: ${{ inputs.native_broker_exact_private_forward }}
+      R983_CRASH_RECOVERY: ${{ inputs.native_broker_crash_recovery }}
+      R984_NATIVE_PREIMAGE: ${{ inputs.native_broker_native_preimage }}
+      R992_PROTECTED_RECOVERY_MEDIA: ${{ inputs.native_broker_protected_recovery_media }}
+      R993_OS_SCHEDULED_RECOVERY: ${{ inputs.native_broker_os_scheduled_recovery }}
+      R994_REGISTRAR_EXIT: ${{ inputs.native_broker_registrar_exit }}
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.11'
+      - name: Install existing pinned freezer for exact private forward mode
+        if: inputs.native_broker_exact_private_forward
+        run: python -m pip install --disable-pip-version-check --no-input "pyinstaller==6.22.3"
+      - name: Build native exact-SHA private candidate (not public)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:R1049_EXACT_PRIVATE_FORWARD -ceq 'true'){
+            & pwsh -NoProfile -NonInteractive -File tests/r846_windows_candidate_hosted_build.ps1 -ForwardVersion 1.5.8
+          }else{
+            & pwsh -NoProfile -NonInteractive -File tests/r846_windows_candidate_hosted_build.ps1
+          }
+          if($LASTEXITCODE -ne 0){throw 'R982_EXACT_CANDIDATE_NOT_BUILT'}
+      - name: R982 real Inno failure with one shared broker VM compensation
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ inputs.native_broker_exact_private_forward && github.token || '' }}
+        run: |
+          $ErrorActionPreference='Stop'
+          & pwsh -NoProfile -NonInteractive -File tests/r980_windows_real_product_postfailure_vm.ps1 -CommonBrokerRecovery
+          if($LASTEXITCODE -ne 0){throw 'R982_COMMON_BROKER_VM_ACCEPTANCE_FAILED'}
+      - name: Preserve raw VM evidence without releasing binaries
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: r982-common-broker-real-inno-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/DIM_R980_REAL_POSTFAIL/R980_REAL_POSTFAIL.json
+            ${{ runner.temp }}/DIM_R980_REAL_POSTFAIL/R982_REAL_NATIVE_BROKER_VM_RESULT.json
+            ${{ runner.temp }}/DIM_R1044_EXACT_157/R1049_RESTORED_157_VM_RESULT.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  windows-r1044-exact-original-v157-baseline:
+    name: windows-r1044-exact-157-native-baseline-vm
+    # Distinct exact ORIGINAL private owner-build media, not a source HEAD
+    # reproduction; no release, no physical/self-hosted runner and no merge.
+    # This is selected native reinstall evidence, NOT broker recovery proof.
+    if: github.repository == 'GOD13emad/DirectInternetMethod' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/feature/universal-install-engine' && inputs.native_exact_157_baseline_sha != '' && inputs.native_exact_157_baseline_sha == github.sha
+    needs: windows-source
+    runs-on: windows-2025
+    timeout-minutes: 55
+    permissions:
+      contents: read
+      actions: read
+    env:
+      R1044_EXPECTED_SHA: ${{ inputs.native_exact_157_baseline_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: R1044 install original artifact, capture SCM/Registry/ACL/Inno preimage, and reinstall
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          & pwsh -NoProfile -NonInteractive -File tests/r1044_windows_exact_157_preimage_vm.ps1
+          if($LASTEXITCODE -ne 0){throw 'R1044_EXACT_ORIGINAL_157_NATIVE_BASELINE_FAILED'}
+      - name: Preserve R1044 exact native observations, never product binaries
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: r1044-exact-original-157-native-baseline-${{ github.run_id }}
+          path: ${{ runner.temp }}/DIM_R1044_EXACT_157/R1044_EXACT_157_VM_RESULT.json
+          if-no-files-found: warn
           retention-days: 7
 
   windows-private-r848-v156-forward:

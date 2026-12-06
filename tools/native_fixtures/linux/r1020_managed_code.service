@@ -1,0 +1,22 @@
+[Unit]
+Description=R1020 isolated Linux systemd real PID1 managed-code rollback QA
+DefaultDependencies=no
+After=local-fs.target
+Before=dim-r1020.target
+
+[Service]
+Type=oneshot
+Environment=PYTHONPATH=/opt/dim
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 /opt/dim/r1020_service_worker.py
+ExecStartPost=/usr/bin/systemctl --no-block reboot
+StandardOutput=tty
+TTYPath=/dev/ttyS0
+StandardError=tty
+TimeoutStartSec=50
+RemainAfterExit=no
+NoNewPrivileges=yes
+ProtectHome=no
+
+[Install]
+WantedBy=dim-r1020.target

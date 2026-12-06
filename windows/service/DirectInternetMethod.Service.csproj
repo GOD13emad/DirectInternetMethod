@@ -13,4 +13,7 @@
     <AssemblyVersion>1.5.7.0</AssemblyVersion>
     <Product>Direct Internet Method Service</Product>
   </PropertyGroup>
+  <ItemGroup Condition="'$(DimRuntimeManifestSha256)' != ''">
+    <AssemblyMetadata Include="DimRuntimeManifestSha256" Value="$(DimRuntimeManifestSha256)" />
+  </ItemGroup>
 </Project>
