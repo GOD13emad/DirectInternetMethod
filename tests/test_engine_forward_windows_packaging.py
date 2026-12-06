@@ -228,7 +228,8 @@ class ForwardBuildProvenance(unittest.TestCase):
                        "gh attestation trusted-root > trusted_root.jsonl",
                        "gh attestation download","unshare --net --setgid",
                        "/usr/bin/env -i","/proc/self/ns/net",
-                       "/proc/net/route","--custom-trusted-root",
+                       "R1060_OFFLINE_ISOLATION_PASS","R1060_NONEMPTY_ROUTE_TABLE",
+                       "R1060_EXTERNAL_OR_ACTIVE_LINK","--custom-trusted-root",
                        "--bundle","--signer-digest","--deny-self-hosted-runners",
                        "R1060_WRONG_SOURCE_ACCEPTED","R1060_WRONG_SUBJECT_ACCEPTED",
                        "owner_trust_root_provisioned=False"):
@@ -269,6 +270,28 @@ class ForwardBuildProvenance(unittest.TestCase):
         artifact["expired"]=True
         with self.assertRaisesRegex(SystemExit,"R1060_APPROVED_ARTIFACT_DRIFT"):
             check()
+        isolation=re.search(r"python3 -I -S -B - \"\$host_net\" \"\$uid\" \"\$gid\" <<'PY'\n(.*?)\n          PY",job,re.S).group(1)
+        isolation=compile(textwrap.dedent(isolation),"R1060 network namespace guard","exec")
+        def observe(links, v4, v6, namespace="net:[2]", uid=1000, token=""):
+            with patch.dict(os.environ, {"GH_TOKEN":token}, clear=True),patch(
+                "sys.argv",["-","net:[1]","1000","1000"]),patch(
+                "os.readlink",return_value=namespace),patch("os.getuid",return_value=uid,create=True),patch(
+                "os.getgid",return_value=1000,create=True),patch(
+                "subprocess.check_output",side_effect=[json.dumps(x).encode()
+                for x in (links,v4,v6)]):
+                exec(isolation,{})
+        lo={"ifname":"lo","flags":["LOOPBACK"]}
+        observe([lo],[],[])
+        with self.assertRaisesRegex(SystemExit,"R1060_NETWORK_NAMESPACE_NOT_ISOLATED"):
+            observe([lo],[],[],namespace="net:[1]")
+        with self.assertRaisesRegex(SystemExit,"R1060_EXTERNAL_OR_ACTIVE_LINK"):
+            observe([lo,{"ifname":"eth0","flags":["UP"]}],[],[])
+        with self.assertRaisesRegex(SystemExit,"R1060_NONEMPTY_ROUTE_TABLE"):
+            observe([lo],[],[{"dst":"default"}])
+        with self.assertRaisesRegex(SystemExit,"R1060_RUNNER_IDENTITY_MISMATCH"):
+            observe([lo],[],[],uid=0)
+        with self.assertRaisesRegex(SystemExit,"R1060_TOKEN_NOT_CLEARED"):
+            observe([lo],[],[],token="fixture")
         upload=job.split("      - name: Retain small public verification material",1)[1]
         self.assertNotIn("Setup.exe",upload)
 
