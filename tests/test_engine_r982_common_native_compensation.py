@@ -212,6 +212,7 @@ foreach($name in @('Need','Hex','Assert-R993Identity')){
 $sha='a'*40
 $obj=[pscustomobject]@{
   schema=1;source=$sha;exactForward=$true;dispatchPin='b'*64;scriptSha='c'*64;pythonScriptSha='d'*64;
+  workerManifestSha='e'*64;workerFiles=[long]36;
   name='dim-universal-test_ab12';taskName=('DIMR993VM-'+$sha.Substring(0,12));
   ownerSid='S-1-5-21-3414932011-3134797172-3625386099-513';
   ownerName='RUNNER\runneradmin'
@@ -221,6 +222,8 @@ if(($obj.name -cmatch '^dim-universal-[0-9a-zA-Z-]+$') -or
 Assert-R993Identity $obj
 foreach($case in @(
   @('exactForward','true','R1054_EXACT_FORWARD_MODE_SCHEMA'),
+  @('workerManifestSha',('z'*64),'R1057_WORKER_BINDING_SCHEMA'),
+  @('workerFiles',[long]65,'R1057_WORKER_BINDING_SCHEMA'),
   @('name','dim-universal-test/../bad','R993_TEMP_BASE_NAME_DRIFT'),
   @('name','dim-universal','R993_TEMP_BASE_NAME_DRIFT'),
   @('ownerSid','S-1-5-18','R993_OWNER_SID_DRIFT'),
@@ -643,6 +646,128 @@ if(Test-R993OwnedAction $copy $c $script $config){throw 'R993_NO_TRIGGER_ACCEPTE
         self.assertIn("R1056_HELD_PREIMAGE_WRITE_DENIED",ps)
         self.assertIn("R1056_PREIMAGE_SHA_ACL_UNCHANGED",ps)
         self.assertIn("R1056_OWNED_PREIMAGE_RETIRED",ps)
+
+    def test_r1057_actual_bounded_stage_and_isolated_imports(self):
+        import hashlib
+        import json
+        import os
+        import shutil
+        import tempfile
+        from unittest.mock import patch
+        from tests import r982_windows_real_native_compensation_vm as vm
+        from installer_engine.engine import EngineError
+        with tempfile.TemporaryDirectory(prefix="dim-r1057-test-") as td:
+            root=Path(td).resolve()
+            repo=root/"repo"
+            repo.mkdir()
+            names=[p.relative_to(ROOT).as_posix()
+                   for p in (ROOT/"installer_engine").glob("*.py")]
+            for name in (*names,*vm.WORKER_TESTS):
+                dst=repo/name
+                dst.parent.mkdir(exist_ok=True,parents=True)
+                shutil.copyfile(ROOT/name,dst)
+            def git(*args):
+                return subprocess.check_output(["git","-C",str(repo),*args],
+                                               stderr=subprocess.STDOUT)
+            git("init","-q")
+            git("add","--","installer_engine","tests")
+            git("-c","user.name=DIM QA","-c","user.email=qa@example.invalid",
+                "-c","commit.gpgsign=false","commit","-qm","isolated synthetic fixture")
+            source=git("rev-parse","HEAD").decode().strip()
+            qa=root/"DIM_R980_REAL_POSTFAIL"
+            qa.mkdir()
+            store=root/"store"
+            store.mkdir()
+            build=root/"DIM_FORWARD_ENGINE_NATIVE"
+            build.mkdir()
+            (build/"BUILD_FORWARD.json").write_text("{}",encoding="utf-8")
+            (qa/"R982_RECOVERY_INPUTS.json").write_text("{}",encoding="utf-8")
+            probe=qa/"R992AclProbe"/"bin"/"Release"/"net10.0-windows"
+            probe.mkdir(parents=True)
+            for name in vm.WORKER_PROBE:
+                (probe/Path(name).name).write_bytes(b"synthetic probe file")
+            with patch.object(vm,"_protected_journal_mode",return_value=True), patch.object(
+                    vm,"_transaction_parent",return_value=store), patch.object(
+                    vm,"_verify_protected_transaction_tree",
+                    side_effect=lambda qa,base:1+sum(1 for _ in base.rglob("*"))):
+                with self.assertRaisesRegex(EngineError,"R1057_ACCEPTED_BUILD_OR_INPUT_DRIFT"):
+                    vm._stage_worker_bundle(repo,qa,source,{"different":True},{})
+                self.assertFalse((store/vm.WORKER_LEAF).exists())
+                staged,pin,count=vm._stage_worker_bundle(repo,qa,source,{},{})
+                self.assertEqual(staged,store/vm.WORKER_LEAF)
+                self.assertEqual(count,len(names)+len(vm.WORKER_TESTS)+5)
+                files=vm._verify_worker_bundle(staged,source,pin)
+                self.assertEqual(len(files),count)
+                poison=root/"poison"
+                poison.mkdir()
+                (poison/"installer_engine.py").write_text("raise RuntimeError('wrong import')")
+                env=dict(os.environ,PYTHONPATH=str(poison))
+                code=("import runpy,sys,pathlib; "
+                      "runpy.run_path(sys.argv[1]); "
+                      "p=pathlib.Path(sys.argv[1]).resolve().parents[1]; "
+                      "assert pathlib.Path(sys.modules['installer_engine.engine'].__file__).resolve().is_relative_to(p); "
+                      "assert pathlib.Path(sys.modules['tests.test_engine_universal_install'].__file__).resolve().is_relative_to(p); "
+                      "assert sys.flags.isolated and sys.flags.no_site and sys.flags.dont_write_bytecode; "
+                      "print('R1057_ISOLATED_IMPORTS_PASS')")
+                result=subprocess.run([sys.executable,"-I","-S","-B","-c",code,
+                                       str(staged/vm.WORKER_SCRIPT)],cwd=poison,env=env,
+                                      capture_output=True,text=True,timeout=20)
+                self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+                self.assertIn("R1057_ISOLATED_IMPORTS_PASS",result.stdout)
+                if sys.platform=="win32":
+                    harness=ROOT/"tests/r993_windows_os_scheduled_recovery_vm.ps1"
+                    ps=r"""
+$ErrorActionPreference='Stop'
+$t=$null;$e=$null
+$ast=[System.Management.Automation.Language.Parser]::ParseFile($env:R1057_HARNESS,[ref]$t,[ref]$e)
+if($e.Count){throw 'PS_PARSE'}
+foreach($n in @('Need','Hex','Verify-R1057WorkerBundle')){
+ $f=@($ast.FindAll({param($x)
+  $x -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $x.Name -eq $n
+ },$true))
+ if($f.Count -ne 1){throw ('MISSING_'+$n)}
+ . ([scriptblock]::Create($f[0].Extent.Text))
+}
+$c=$env:R1057_TEST_CONFIG|ConvertFrom-Json
+Verify-R1057WorkerBundle $env:R1057_STAGE $c
+$target=Join-Path $env:R1057_STAGE 'inputs/BUILD_FORWARD.json'
+$raw=[IO.File]::ReadAllBytes($target)
+try{
+ [IO.File]::WriteAllText($target,'tampered')
+ $denied=$false
+ try{Verify-R1057WorkerBundle $env:R1057_STAGE $c}catch{$denied=$_.Exception.Message -ceq 'R1057_WORKER_FILE_PIN'}
+ if(!$denied){throw 'R1057_TAMPER_ACCEPTED'}
+}finally{[IO.File]::WriteAllBytes($target,$raw)}
+'R1057_ACTUAL_POWERSHELL_MANIFEST_POSITIVE_NEGATIVE_PASS'
+"""
+                    config={"source":source,"workerManifestSha":pin,"workerFiles":count,
+                            "pythonScriptSha":files[vm.WORKER_SCRIPT].lower(),
+                            "scriptSha":files[vm.WORKER_TESTS[-1]].lower()}
+                    env.update(R1057_HARNESS=str(harness),R1057_STAGE=str(staged),
+                               R1057_TEST_CONFIG=json.dumps(config))
+                    result=subprocess.run(["pwsh","-NoProfile","-NonInteractive","-Command",ps],
+                                          env=env,capture_output=True,text=True,timeout=30)
+                    self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+                    self.assertIn("R1057_ACTUAL_POWERSHELL_MANIFEST_POSITIVE_NEGATIVE_PASS",result.stdout)
+                extra=staged/"tests"/"extra.py"
+                extra.write_bytes(b"unexpected")
+                with self.assertRaisesRegex(EngineError,"R1057_WORKER_UNEXPECTED_MEMBER"):
+                    vm._verify_worker_bundle(staged,source,pin)
+                extra.unlink()
+                target=staged/vm.WORKER_INPUTS[0]
+                original=target.read_bytes()
+                target.write_bytes(b"tamper")
+                with self.assertRaisesRegex(EngineError,"R982_RECOVERY_ASSET_SHA_MISMATCH"):
+                    vm._verify_worker_bundle(staged,source,pin)
+                target.write_bytes(original)
+                with self.assertRaisesRegex(EngineError,"R1057_WORKER_MANIFEST_PIN"):
+                    vm._verify_worker_bundle(staged,source,"0"*64)
+                vm._retire_worker_bundle(staged,source,pin)
+                self.assertFalse(staged.exists())
+                (repo/vm.WORKER_SCRIPT).write_bytes(b"working tree drift")
+                with self.assertRaisesRegex(EngineError,"R1057_WORKER_SOURCE_DRIFT"):
+                    vm._stage_worker_bundle(repo,qa,source,{},{})
+                self.assertFalse(staged.exists())
 
     def test_explicit_hosted_exact_source_dispatch_only(self):
         s=CI.read_text("utf-8")

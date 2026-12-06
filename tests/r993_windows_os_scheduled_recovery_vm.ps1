@@ -16,6 +16,10 @@ function Assert-R993Identity([object]$c) {
  Need (Hex ([string]$c.dispatchPin) 64) 'R993_DISPATCH_PIN_DRIFT'
  Need (Hex ([string]$c.scriptSha) 64) 'R993_SCRIPT_PIN_DRIFT'
  Need (Hex ([string]$c.pythonScriptSha) 64) 'R993_PYTHON_PIN_DRIFT'
+ if($c.exactForward){
+  Need ((Hex ([string]$c.workerManifestSha) 64) -and
+        $c.workerFiles -is [long] -and $c.workerFiles -ge 10 -and $c.workerFiles -le 64) 'R1057_WORKER_BINDING_SCHEMA'
+ }
  # Python tempfile's safe random alphabet contains underscores.
  Need ([string]$c.name -cmatch '^dim-universal-[a-zA-Z0-9_-]+$') 'R993_TEMP_BASE_NAME_DRIFT'
  Need ($c.taskName -ceq ('DIMR993VM-'+$c.source.Substring(0,12))) 'R993_TASK_NAME_DRIFT'
@@ -45,6 +49,53 @@ function Test-R993OwnedAction([object]$task,[object]$c,[string]$script,[string]$
         [string]$task.Actions[0].Arguments -ceq $args -and
         @($task.Triggers).Count -eq 1
 }
+function Verify-R1057WorkerBundle([string]$root,[object]$c){
+ $manifest=Join-Path $root 'worker-manifest.json'
+ $node=Get-Item -LiteralPath $root -Force
+ Need ($node.PSIsContainer -and
+       ($node.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0) 'R1057_WORKER_ROOT'
+ $node=Get-Item -LiteralPath $manifest -Force
+ Need (!$node.PSIsContainer -and $node.Length -gt 0 -and $node.Length -le 16384 -and
+       ($node.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0 -and
+       (Get-FileHash -LiteralPath $manifest).Hash -ieq $c.workerManifestSha) 'R1057_WORKER_MANIFEST_PIN'
+ $m=Get-Content -LiteralPath $manifest -Raw|ConvertFrom-Json -AsHashtable
+ Need ($m.Count -eq 3 -and $m.schema -eq 1 -and $m.source -ceq $c.source -and
+       $m.files -is [Collections.IDictionary] -and
+       $m.files.Count -eq $c.workerFiles) 'R1057_WORKER_MANIFEST_IDENTITY'
+ $fixed=@('tests/r982_windows_real_native_compensation_vm.py',
+  'tests/test_engine_universal_install.py','tests/r1044_windows_exact_157_preimage_vm.ps1',
+  'tests/r850_windows_privileged_manifest_attestation.ps1','tests/r993_windows_os_scheduled_recovery_vm.ps1',
+  'inputs/BUILD_FORWARD.json','inputs/R982_RECOVERY_INPUTS.json',
+  'acl/AclProbe.dll','acl/AclProbe.deps.json','acl/AclProbe.runtimeconfig.json')
+ foreach($name in ($fixed+@('installer_engine/__init__.py','installer_engine/engine.py','installer_engine/universal_install.py'))){
+  Need ($m.files.Contains($name)) 'R1057_REQUIRED_WORKER_MEMBER'
+ }
+ Need ($m.files[$fixed[0]] -ieq $c.pythonScriptSha -and
+       $m.files[$fixed[4]] -ieq $c.scriptSha) 'R1057_BOUND_WORKER_SCRIPT_PINS'
+ foreach($name in $m.files.Keys){
+  Need (($name -cin $fixed -or $name -cmatch '^installer_engine/[a-zA-Z0-9_]+[.]py$') -and
+        [string]$m.files[$name] -cmatch '^[A-F0-9]{64}$') 'R1057_WORKER_MEMBER_SCOPE'
+ }
+ $folders=@('installer_engine','tests','inputs','acl')
+ $rootEntries=@(Get-ChildItem -LiteralPath $root -Force)
+ Need ($rootEntries.Count -eq 5) 'R1057_WORKER_ROOT_SCOPE'
+ $seen=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+ $total=[long](Get-Item -LiteralPath $manifest).Length
+ foreach($folderName in $folders){
+  $dir=Join-Path $root $folderName
+  $dn=Get-Item -LiteralPath $dir -Force
+  Need ($dn.PSIsContainer -and ($dn.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0) 'R1057_WORKER_DIRECTORY'
+  foreach($file in @(Get-ChildItem -LiteralPath $dir -Force)){
+   $name=$folderName+'/'+$file.Name
+   Need (!$file.PSIsContainer -and ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0 -and
+         $m.files.Contains($name) -and $seen.Add($name)) 'R1057_WORKER_UNEXPECTED_MEMBER'
+   $total+=$file.Length
+   Need ($total -le 8388608 -and
+         (Get-FileHash -LiteralPath $file.FullName).Hash -ceq $m.files[$name]) 'R1057_WORKER_FILE_PIN'
+  }
+ }
+ Need ($seen.Count -eq $m.files.Count) 'R1057_WORKER_INCOMPLETE_TREE'
+}
 function Check-R993Config {
  Need ([IO.Path]::IsPathFullyQualified($Config) -and
         [IO.Path]::GetFullPath($Config) -ceq $Config -and
@@ -71,11 +122,13 @@ $c=Check-R993Config
 $folder=Split-Path -Parent $Config
 $script=Join-Path $folder 'R993ProtectedRecoveryHarness.ps1'
 $source=Join-Path $c.workspace 'tests\r993_windows_os_scheduled_recovery_vm.ps1'
-$pythonScript=Join-Path $c.workspace 'tests\r982_windows_real_native_compensation_vm.py'
+$workerRoot=Join-Path $folder 'dim-universal-worker-inputs'
+$pythonScript=if($c.exactForward){Join-Path $workerRoot 'tests\r982_windows_real_native_compensation_vm.py'}else{Join-Path $c.workspace 'tests\r982_windows_real_native_compensation_vm.py'}
 function Verify-ScriptPins {
  Need ((Test-Path -LiteralPath $script -PathType Leaf) -and
        ((Get-FileHash -LiteralPath $script -Algorithm SHA256).Hash -ieq $c.scriptSha) -and
        ((Get-FileHash -LiteralPath $pythonScript -Algorithm SHA256).Hash -ieq $c.pythonScriptSha)) 'R993_FIXED_ACTION_ONLY'
+ if($c.exactForward){Verify-R1057WorkerBundle $workerRoot $c}
 }
 if($Mode -ceq 'Register'){
  Need ($env:CI -ceq 'true' -and $env:GITHUB_ACTIONS -ceq 'true' -and
@@ -155,13 +208,26 @@ if($Mode -ceq 'Recover'){
  $env:R993_OS_SCHEDULED_RECOVERY='true'
  $env:R994_REGISTRAR_EXIT='false'
  [Environment]::SetEnvironmentVariable('GH_TOKEN',$null,'Process')
- & ([string]$c.python) $pythonScript '--r986-recover' ([string]$c.name) ([string]$c.dispatchPin)
- $code=[int]$LASTEXITCODE
+ if($c.exactForward){
+  Push-Location -LiteralPath $workerRoot
+  try{
+   & ([string]$c.python) '-I' '-S' '-B' $pythonScript '--r986-recover' ([string]$c.name) ([string]$c.dispatchPin)
+   $code=[int]$LASTEXITCODE
+  }finally{Pop-Location}
+  Verify-R1057WorkerBundle $workerRoot $c
+ }else{
+  & ([string]$c.python) $pythonScript '--r986-recover' ([string]$c.name) ([string]$c.dispatchPin)
+  $code=[int]$LASTEXITCODE
+ }
  $transactionParent=if($c.exactForward){$folder}else{Join-Path $c.runnerTemp 'DIM_R980_REAL_POSTFAIL'}
  $base=Join-Path $transactionParent $c.name
  $receipt=Join-Path $base 'r993-system-task-receipt.json'
  if(Test-Path -LiteralPath $receipt){throw 'R993_SYSTEM_RECEIPT_REPLAY'}
  $record=[ordered]@{schema=1;source=$c.source;taskName=$c.taskName;sid=$identity.User.Value;launcherPid=$PID;workerExit=$code;dispatchPin=$c.dispatchPin;action='R986_COMMON_RECOVER_BY_OS_TASK_S4U'}
+ if($c.exactForward){
+  $record['workerManifestSha']=[string]$c.workerManifestSha
+  $record['workerFiles']=[long]$c.workerFiles
+ }
  [IO.File]::WriteAllText($receipt,($record|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
  if($code -ne 0){throw ('R993_WORKER_FAILURE_'+$code)}
  Write-Output 'R993_SCHEDULED_OS_RECEIPT_VERIFIED'

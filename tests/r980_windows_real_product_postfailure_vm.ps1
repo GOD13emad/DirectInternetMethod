@@ -567,6 +567,9 @@ try {
     $observed['r993OsScheduledS4uRecoveryObserved']=$true
     if($exactForward){
      Need ($result.r1054_exact_forward_os_scheduled_recovery -eq $true) 'R1054_EXACT_FORWARD_OS_SCHEDULED_RECOVERY'
+     Need ($result.r1057_worker_manifest_sha256 -cmatch '^[a-f0-9]{64}$' -and
+           $result.r1057_worker_files -ge 10 -and $result.r1057_worker_files -le 64 -and
+           $result.r1057_worker_bundle_retired -eq $true) 'R1057_PROTECTED_WORKER_EVIDENCE'
      $tree=$result.r1055_protected_journal_tree
      Need ($null -ne $tree -and @($tree.PSObject.Properties).Count -eq 5) 'R1055_PROTECTED_JOURNAL_EVIDENCE'
      foreach($n in @('before','after','parent_before','parent_after_child','parent_after')){

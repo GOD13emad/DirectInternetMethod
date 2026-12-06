@@ -177,7 +177,7 @@ try{
  Need ($found.Count -eq 1 -and $found[0].Name -ceq [IO.Path]::GetFileName($setup) -and
        $found[0].Length -eq 154317211 -and (Hash $setup) -ceq $setupSha) 'EXACT_PRIVATE_SETUP_HASH'
  Need ((RunSetup $setup) -eq 0) 'EXACT_ORIGINAL_157_NATIVE_INSTALL'
- $verify=Join-Path $env:GITHUB_WORKSPACE 'tests\r850_windows_privileged_manifest_attestation.ps1'
+ $verify=Join-Path $PSScriptRoot 'r850_windows_privileged_manifest_attestation.ps1'
  $verifyArgs=@('-NoProfile','-NonInteractive','-File',$verify,
   '-UserRoot',$app,'-PrivilegedRoot',$priv,'-ExpectedVersion','1.5.7',
   '-ExpectedManifestSha256',$manifestSha,'-ExpectedManagedFiles','681',
@@ -296,7 +296,7 @@ try{
    Need (!$f.PSIsContainer -and ($f.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0 -and
     (Hash $f.FullName) -ceq $originalHashes[$name]) 'R1049_RETAINED_PAIR_BYTES'
   }
-  $verify=Join-Path $env:GITHUB_WORKSPACE 'tests\r850_windows_privileged_manifest_attestation.ps1'
+  $verify=Join-Path $PSScriptRoot 'r850_windows_privileged_manifest_attestation.ps1'
   $verifyArgs=@('-NoProfile','-NonInteractive','-File',$verify,
    '-UserRoot',$app,'-PrivilegedRoot',$priv,'-ExpectedVersion','1.5.7',
    '-ExpectedManifestSha256',$manifestSha,'-ExpectedManagedFiles','681',

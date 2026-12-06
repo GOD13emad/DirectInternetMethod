@@ -45,6 +45,19 @@ PRIVATE_157_SVC_SHA = "73A91E10AB93CBD3D7E2AE4116337FD200DEE9D51311E78460A9C1B32
 PRIVATE_157_MANIFEST_SHA = "31891E3FD101D99EABB1D46330C47B85A792D903F12D968FB80DCF595235E6A4"
 STATUS = "R982_REAL_INNO_FAILED_OLD_RESTORED_VIA_COMMON_BROKER"
 REPORT_NAME = "R982_REAL_NATIVE_BROKER_VM_RESULT.json"
+WORKER_LEAF = "dim-universal-worker-inputs"
+WORKER_SCRIPT = "tests/r982_windows_real_native_compensation_vm.py"
+WORKER_TESTS = (
+    WORKER_SCRIPT, "tests/test_engine_universal_install.py",
+    "tests/r1044_windows_exact_157_preimage_vm.ps1",
+    "tests/r850_windows_privileged_manifest_attestation.ps1",
+    "tests/r993_windows_os_scheduled_recovery_vm.ps1",
+)
+WORKER_INPUTS = ("inputs/BUILD_FORWARD.json", "inputs/R982_RECOVERY_INPUTS.json")
+WORKER_PROBE = ("acl/AclProbe.dll", "acl/AclProbe.deps.json",
+                "acl/AclProbe.runtimeconfig.json")
+WORKER_MANIFEST = "worker-manifest.json"
+WORKER_MAX_BYTES = 8 * 1024 * 1024
 
 
 def _guard() -> tuple[Path, Path, str]:
@@ -560,7 +573,7 @@ class RealInnoVmAdapter:
         if self.exact_forward:
             env = dict(os.environ, R1044_EXPECTED_SHA=os.environ["GITHUB_SHA"])
             require(not env.get("GH_TOKEN"), "R1049_ARTIFACT_TOKEN_MUST_BE_RETIRED")
-            helper = Path(os.environ["GITHUB_WORKSPACE"]) / "tests" / "r1044_windows_exact_157_preimage_vm.ps1"
+            helper = Path(__file__).resolve().parent / "r1044_windows_exact_157_preimage_vm.ps1"
             result = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-File",
                                      str(helper), "-RestorePreparedBaseline",
                                      "-BaselineReceiptSha256", self.baseline_receipt_pin],
@@ -678,6 +691,136 @@ def _transaction_parent(qa: Path) -> Path:
     return root
 
 
+def _worker_bundle_root(qa: Path) -> Path:
+    return _transaction_parent(qa) / WORKER_LEAF
+
+
+def _worker_member(name: str) -> bool:
+    return name in (*WORKER_TESTS, *WORKER_INPUTS, *WORKER_PROBE) or (
+        re.fullmatch(r"installer_engine/[a-zA-Z0-9_]+[.]py", name) is not None)
+
+
+def _verify_worker_bundle(root: Path, source: str, pin: str) -> dict:
+    no_links(root)
+    manifest = root / WORKER_MANIFEST
+    no_links(manifest)
+    require(manifest.is_file() and 0 < manifest.stat().st_size <= 16384
+            and re.fullmatch(r"[a-f0-9]{64}", pin) is not None
+            and _sha(manifest).lower() == pin, "R1057_WORKER_MANIFEST_PIN")
+    record = json.loads(manifest.read_bytes(), object_pairs_hook=_unique_pairs)
+    require(type(record) is dict and set(record) == {"schema", "source", "files"}
+            and record["schema"] == 1 and record["source"] == source,
+            "R1057_WORKER_MANIFEST_IDENTITY")
+    files = record["files"]
+    require(type(files) is dict and 10 <= len(files) <= 64
+            and set((*WORKER_TESTS, *WORKER_INPUTS, *WORKER_PROBE,
+                     "installer_engine/__init__.py", "installer_engine/engine.py",
+                     "installer_engine/universal_install.py")) <= set(files)
+            and all(_worker_member(n) and type(h) is str and
+                    re.fullmatch(r"[A-F0-9]{64}", h) for n, h in files.items()),
+            "R1057_WORKER_MEMBER_SCOPE")
+    found, dirs, total = set(), set(), 0
+    for node in root.rglob("*"):
+        no_links(node, until=root)
+        name = node.relative_to(root).as_posix()
+        if node.is_dir():
+            dirs.add(name)
+            require(name in {"installer_engine", "tests", "inputs", "acl"},
+                    "R1057_WORKER_UNEXPECTED_DIRECTORY")
+        else:
+            require(node.is_file() and name in (set(files) | {WORKER_MANIFEST}),
+                    "R1057_WORKER_UNEXPECTED_MEMBER")
+            found.add(name)
+            total += node.stat().st_size
+            require(total <= WORKER_MAX_BYTES, "R1057_WORKER_SIZE_LIMIT")
+    require(found == set(files) | {WORKER_MANIFEST} and
+            dirs == {"installer_engine", "tests", "inputs", "acl"},
+            "R1057_WORKER_INCOMPLETE_TREE")
+    for name, digest in files.items():
+        _pin(root / name, digest)
+    return files
+
+
+def _stage_worker_bundle(workspace: Path, qa: Path, source: str,
+                         accepted_build: dict, accepted_inputs: dict) -> tuple[Path, str, int]:
+    require(_protected_journal_mode(), "R1057_REVIEWED_SCHEDULER_ONLY")
+    root = _worker_bundle_root(qa)
+    no_links(root)
+    require(not root.exists(), "R1057_WORKER_SLOT_ALREADY_EXISTS")
+    names = subprocess.check_output(["git", "-C", str(workspace), "ls-tree", "-r",
+                                     "--name-only", source, "--", "installer_engine"],
+                                    text=True).splitlines()
+    require(names and all(_worker_member(n) for n in names)
+            and len(names) == len(set(names)) and len(names) <= 48,
+            "R1057_WORKER_SOURCE_SCOPE")
+    payload = {}
+    for name in (*names, *WORKER_TESTS):
+        path = workspace / name
+        no_links(path, until=workspace)
+        expected = subprocess.check_output(["git", "-C", str(workspace),
+                                             "show", source + ":" + name])
+        require(path.is_file() and path.stat().st_size <= 1024*1024,
+                "R1057_WORKER_SOURCE_SIZE")
+        data = path.read_bytes()
+        require(data.replace(b"\r\n", b"\n") == expected.replace(b"\r\n", b"\n"),
+                "R1057_WORKER_SOURCE_DRIFT:" + name)
+        payload[name] = data
+    build = qa.parent / "DIM_FORWARD_ENGINE_NATIVE" / "BUILD_FORWARD.json"
+    inputs = qa / "R982_RECOVERY_INPUTS.json"
+    probe = qa / "R992AclProbe" / "bin" / "Release" / "net10.0-windows"
+    for name, path in [(WORKER_INPUTS[0], build), (WORKER_INPUTS[1], inputs),
+                       *((n, probe / Path(n).name) for n in WORKER_PROBE)]:
+        no_links(path)
+        require(path.is_file() and 0 < path.stat().st_size <= 1024*1024,
+                "R1057_WORKER_INPUT_SIZE")
+        payload[name] = path.read_bytes()
+    require(json.loads(payload[WORKER_INPUTS[0]], object_pairs_hook=_unique_pairs) == accepted_build
+            and json.loads(payload[WORKER_INPUTS[1]], object_pairs_hook=_unique_pairs) == accepted_inputs,
+            "R1057_ACCEPTED_BUILD_OR_INPUT_DRIFT")
+    require(sum(map(len, payload.values())) <= WORKER_MAX_BYTES - 16384,
+            "R1057_WORKER_SIZE_LIMIT")
+    root.mkdir()
+    for folder in ("installer_engine", "tests", "inputs", "acl"):
+        (root / folder).mkdir()
+    files = {}
+    for name, data in payload.items():
+        dest = root / name
+        with dest.open("xb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        files[name] = hashlib.sha256(data).hexdigest().upper()
+    atomic_json(root / WORKER_MANIFEST, {"schema": 1, "source": source, "files": files})
+    pin = _sha(root / WORKER_MANIFEST).lower()
+    require(_verify_worker_bundle(root, source, pin) == files and
+            _verify_protected_transaction_tree(qa, root) == len(files) + 6,
+            "R1057_WORKER_PROTECTED_TREE")
+    return root, pin, len(files)
+
+
+def _retire_worker_bundle(root: Path, source: str, pin: str) -> None:
+    files = _verify_worker_bundle(root, source, pin)
+    for name in files:
+        (root / name).unlink()
+    (root / WORKER_MANIFEST).unlink()
+    for folder in ("installer_engine", "tests", "inputs", "acl"):
+        (root / folder).rmdir()
+    root.rmdir()
+    require(not root.exists(), "R1057_WORKER_BUNDLE_NOT_RETIRED")
+
+
+def _executing_protected_worker(qa: Path) -> Path | None:
+    if not _protected_journal_mode():
+        return None
+    root = _worker_bundle_root(qa)
+    if Path(__file__).resolve() != root / WORKER_SCRIPT:
+        return None
+    require(sys.flags.isolated and sys.flags.no_site and sys.flags.dont_write_bytecode
+            and len(sys.argv) == 4 and sys.argv[1] == "--r986-recover",
+            "R1057_ISOLATED_RECOVERY_WORKER_REQUIRED")
+    return root
+
+
 def _baseline_preimage_root(qa: Path) -> Path:
     original = qa.parent / "DIM_R1044_EXACT_157"
     if not _protected_journal_mode():
@@ -705,7 +848,9 @@ def _verify_protected_transaction_tree(qa: Path, base: Path) -> int:
     # No claim of independent executable provenance or production authority.
     require(_protected_journal_mode() and _crash_base(qa, base.name) == base,
             "R1055_PROTECTED_JOURNAL_SCOPE")
-    dll = qa / "R992AclProbe" / "bin" / "Release" / "net10.0-windows" / "AclProbe.dll"
+    worker_root = _executing_protected_worker(qa)
+    dll = (worker_root / "acl" / "AclProbe.dll" if worker_root else
+           qa / "R992AclProbe" / "bin" / "Release" / "net10.0-windows" / "AclProbe.dll")
     no_links(dll)
     require(dll.is_file(), "R1055_EXISTING_ACL_PROBE_MISSING")
     result = subprocess.run(["dotnet", str(dll), "--check-tree", str(base)],
@@ -874,6 +1019,13 @@ def _run_r994_registrar_exit(workspace: Path, qa: Path, source: str,
             record.get("python") == sys.executable and
             record.get("localAppData") == os.environ["LOCALAPPDATA"],
             "R994_REGISTRAR_CONFIGURATION_PIN_DRIFT")
+    if _protected_journal_mode():
+        staged = _worker_bundle_root(qa)
+        files = _verify_worker_bundle(staged, source, record.get("workerManifestSha", ""))
+        require(len(files) == record.get("workerFiles") and
+                files[WORKER_SCRIPT] == record["pythonScriptSha"].upper() and
+                files[WORKER_TESTS[-1]] == record["scriptSha"].upper(),
+                "R1057_REGISTRAR_WORKER_INPUT_DRIFT")
     cmd = ["pwsh", "-NoProfile", "-NonInteractive", "-File",
            str(script), "-Mode", "Register", "-Config", str(config)]
     proc = subprocess.run(cmd, cwd=workspace, text=True,
@@ -889,7 +1041,9 @@ def _run_r994_registrar_exit(workspace: Path, qa: Path, source: str,
 
 
 def _run_os_scheduled_recovery(workspace: Path, qa: Path, base: Path,
-                               dispatch_pin: str, source: str) -> dict:
+                               dispatch_pin: str, source: str,
+                               accepted_build: dict | None = None,
+                               accepted_inputs: dict | None = None) -> dict:
     """One-shot original-user Windows scheduler VM probe, NOT a production broker.
 
     Do not run native Setup as SYSTEM: its user shell folders differ from the
@@ -932,6 +1086,13 @@ def _run_os_scheduled_recovery(workspace: Path, qa: Path, base: Path,
             not receipt.exists() and not receipt.is_symlink(),
             "R993_FRESH_SCHEDULED_SLOT_REQUIRED")
     task_name = "DIMR993VM-" + source[:12]
+    worker_binding = {}
+    if exact_forward:
+        require(type(accepted_build) is dict and type(accepted_inputs) is dict,
+                "R1057_ACCEPTED_WORKER_INPUTS_REQUIRED")
+        _, worker_pin, worker_count = _stage_worker_bundle(
+            workspace, qa, source, accepted_build, accepted_inputs)
+        worker_binding = {"workerManifestSha": worker_pin, "workerFiles": worker_count}
     atomic_json(cfg, {
         "schema": 1, "source": source, "exactForward": exact_forward,
         "name": base.name, "dispatchPin": dispatch_pin,
@@ -940,6 +1101,7 @@ def _run_os_scheduled_recovery(workspace: Path, qa: Path, base: Path,
         "taskName": task_name, "ownerSid": owner_sid, "ownerName": owner,
         "workspace": str(workspace), "runnerTemp": str(runner),
         "python": sys.executable, "localAppData": os.environ["LOCALAPPDATA"],
+        **worker_binding,
     })
     cmd = ["pwsh", "-NoProfile", "-NonInteractive", "-File", str(launcher)]
     def task_call(mode: str, timeout: float = 55) -> subprocess.CompletedProcess:
@@ -993,10 +1155,12 @@ def _run_os_scheduled_recovery(workspace: Path, qa: Path, base: Path,
                 0 < receipt.stat().st_size <= 8192,
                 "R993_TASK_RECEIPT_MISSING")
         observed = json.loads(receipt.read_text(encoding="utf-8"))
+        expected_fields = {"schema", "source", "taskName", "sid",
+                           "launcherPid", "workerExit", "dispatchPin", "action"}
+        if exact_forward:
+            expected_fields.update(worker_binding)
         require(type(observed) is dict and
-                set(observed) == {"schema", "source", "taskName", "sid",
-                                  "launcherPid", "workerExit", "dispatchPin",
-                                  "action"} and
+                set(observed) == expected_fields and
                 observed["schema"] == 1 and
                 observed["source"] == source and
                 observed["taskName"] == task_name and
@@ -1009,6 +1173,13 @@ def _run_os_scheduled_recovery(workspace: Path, qa: Path, base: Path,
                 observed["dispatchPin"] == dispatch_pin and
                 observed["action"] == "R986_COMMON_RECOVER_BY_OS_TASK_S4U",
                 "R993_OS_TASK_NOT_SAME_AS_OBSERVER")
+        if exact_forward:
+            require(all(observed[k] == v for k,v in worker_binding.items()),
+                    "R1057_WORKER_TASK_RECEIPT_DRIFT")
+            staged = _worker_bundle_root(qa)
+            require(len(_verify_worker_bundle(staged, source, worker_pin)) == worker_count
+                    and _verify_protected_transaction_tree(qa, staged) == worker_count + 6,
+                    "R1057_WORKER_POSTFLIGHT_DRIFT")
         success = True
         if registrar_pid is not None:
             require(observed["launcherPid"] != registrar_pid,
@@ -1068,7 +1239,8 @@ def _recover_after_child_exit(workspace: Path, qa: Path, cfg: dict,
     task_evidence = None
     if os.environ.get("R993_OS_SCHEDULED_RECOVERY") == "true":
         task_evidence = _run_os_scheduled_recovery(
-            workspace, qa, base, dispatch_pin, os.environ["GITHUB_SHA"])
+            workspace, qa, base, dispatch_pin, os.environ["GITHUB_SHA"],
+            getattr(fixture.core.adapter, "forward_build", None), cfg)
     else:
         worker = subprocess.run(command, cwd=workspace, timeout=720)
         require(worker.returncode == 0, "R986_RECOVERY_WORKER_FAILED")
@@ -1129,7 +1301,15 @@ def _recover_after_child_exit(workspace: Path, qa: Path, cfg: dict,
         adapter.inno_retirement_observation = recovered["native_self_cleanup"]
     # Independently confirm tombstone, code state and native postflight in
     # main. A second recovery request must fail without repeating Inno.
-    replay = subprocess.run(command, cwd=workspace, timeout=30,
+    worker_root = None
+    if _protected_journal_mode():
+        worker_root = _worker_bundle_root(qa)
+        worker_pin = task_evidence["workerManifestSha"]
+        require(len(_verify_worker_bundle(worker_root, os.environ["GITHUB_SHA"], worker_pin))
+                == task_evidence["workerFiles"], "R1057_REPLAY_WORKER_DRIFT")
+        command = [sys.executable, "-I", "-S", "-B", str(worker_root / WORKER_SCRIPT),
+                   "--r986-recover", base.name, dispatch_pin]
+    replay = subprocess.run(command, cwd=worker_root or workspace, timeout=30,
                             capture_output=True, text=True)
     require(replay.returncode == 31 and
             "R986_RECOVERY_WORKER_REPLAY_DENIED" in replay.stderr,
@@ -1146,6 +1326,9 @@ def _recover_after_child_exit(workspace: Path, qa: Path, cfg: dict,
         evidence["r1055_protected_tree"] = dict(
             counts, parent_before=before, parent_after_child=after_child,
             parent_after=_verify_protected_transaction_tree(qa, base))
+    if worker_root is not None:
+        _retire_worker_bundle(worker_root, os.environ["GITHUB_SHA"], worker_pin)
+        evidence["r1057_worker_bundle_retired"] = True
     if task_evidence is not None:
         evidence["r993_task"] = task_evidence
     print("R983_REAL_NATIVE_CHILD_EXIT_RESTORED")
@@ -1158,17 +1341,20 @@ def main() -> int:
     if report.exists() or report.is_symlink():
         raise EngineError("R982_RECOVERY_REPORT_REPLAY_REFUSED")
     exact_forward = _exact_forward_mode()
-    build = json.loads((Path(os.environ["RUNNER_TEMP"]) /
-                        ("DIM_FORWARD_ENGINE_NATIVE" if exact_forward else "DIM_R846_NATIVE") /
-                        ("BUILD_FORWARD.json" if exact_forward else "BUILD_R846.json")).read_text())
+    worker_root = _executing_protected_worker(qa)
+    build_path = (worker_root / WORKER_INPUTS[0] if worker_root else
+                  Path(os.environ["RUNNER_TEMP"]) /
+                  ("DIM_FORWARD_ENGINE_NATIVE" if exact_forward else "DIM_R846_NATIVE") /
+                  ("BUILD_FORWARD.json" if exact_forward else "BUILD_R846.json"))
+    build = json.loads(build_path.read_text(), object_pairs_hook=_unique_pairs)
     if exact_forward:
         require(build["status"] == "PASS_PRIVATE_FORWARD_ENGINE_BUILD_ONLY" and
                 build["version"] == "1.5.8",
                 "R1049_EXACT_FORWARD_BUILD_OR_MODE_INVALID")
-    config_file = qa / "R982_RECOVERY_INPUTS.json"
+    config_file = worker_root / WORKER_INPUTS[1] if worker_root else qa / "R982_RECOVERY_INPUTS.json"
     if config_file.is_symlink() or not config_file.is_file():
         raise EngineError("R982_RECOVERY_INPUTS_NOT_PINNED")
-    cfg = json.loads(config_file.read_text())
+    cfg = json.loads(config_file.read_text(), object_pairs_hook=_unique_pairs)
     require(set(cfg) == {"source", "new_gui", "new_service", "failed_setup_sha"}
             and cfg["source"] == source and build["head"] == source and
             cfg["new_gui"] == build["guiSha"] and
@@ -1333,6 +1519,9 @@ def main() -> int:
                 if exact_forward:
                     data["r1054_exact_forward_os_scheduled_recovery"] = True
                     data["r1055_protected_journal_tree"] = recovery_evidence["r1055_protected_tree"]
+                    data["r1057_worker_manifest_sha256"] = task["workerManifestSha"]
+                    data["r1057_worker_files"] = task["workerFiles"]
+                    data["r1057_worker_bundle_retired"] = recovery_evidence["r1057_worker_bundle_retired"]
                 if registrar_mode == "true":
                     require(type(task.get("r994_registrar_pid")) is int and
                             task["r994_registrar_pid"] !=
