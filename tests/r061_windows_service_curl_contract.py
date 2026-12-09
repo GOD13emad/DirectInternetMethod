@@ -53,6 +53,36 @@ def require_contract(text):
     return True
 
 
+
+def require_installer_stage_pin(source):
+    """The hashed file handle must stay open until the trusted image is started."""
+    start=source.index("    static async Task RunUpdateAsync()")
+    stop=source.index("    static async Task RunActionAsync(", start)
+    body=source[start:stop]
+    required=(
+        "File.Move(partPath, finalPath);",
+        "File.GetAttributes(finalPath) & FileAttributes.ReparsePoint",
+        "File.GetAttributes(UpdatesDir) & FileAttributes.ReparsePoint",
+        "using var pinnedInstaller = new FileStream(",
+        "finalPath, FileMode.Open, FileAccess.Read, FileShare.Read",
+        "SHA256.HashData(pinnedInstaller)",
+        "pinnedSha.Equals(actual, StringComparison.OrdinalIgnoreCase)",
+        "throw new CryptographicException(\"Owned installer staging bytes changed before launch.\")",
+        "WriteJsonAtomic(PendingUpdatePath, new",
+        "var psi = new ProcessStartInfo(finalPath)",
+        "var installer = Process.Start(psi);",
+    )
+    at=0
+    for fragment in required:
+        position=body.find(fragment,at)
+        if position<0:
+            raise AssertionError("R068_STAGE_GUARD_MISSING_OR_OUT_OF_ORDER:"+fragment)
+        at=position+len(fragment)
+    if "FileShare.ReadWrite" in body or "FileShare.Read | FileShare.Delete" in body:
+        raise AssertionError("R068_STAGE_WRITABLE_OR_DELETABLE_WHILE_PINNED")
+    return True
+
+
 class TestSystemCurlProvenance(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -103,6 +133,78 @@ class TestSystemCurlProvenance(unittest.TestCase):
             source.index("await Sha256FileAsync(partPath, timeout.Token)"),
             source.index("var psi = new ProcessStartInfo(finalPath)"),
         )
+
+
+
+    # A previous digest of .part is insufficient: finalPath can be replaced
+    # after File.Move but before Process.Start unless its *actual* handle is held.
+    def test_r068_stage_handle_pinned_through_process_start(self):
+        self.assertTrue(require_installer_stage_pin(self.src))
+
+    def test_r068_denies_writable_sharing_regression(self):
+        if "using var pinnedInstaller = new FileStream(" not in self.src:
+            self.skipTest("R068 guard not yet implemented")
+        altered=self.src.replace(
+            "finalPath, FileMode.Open, FileAccess.Read, FileShare.Read",
+            "finalPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite")
+        self.assertNotEqual(altered,self.src)
+        with self.assertRaises(AssertionError):
+            require_installer_stage_pin(altered)
+
+    def test_r068_denies_unpinned_hash_source(self):
+        if "using var pinnedInstaller = new FileStream(" not in self.src:
+            self.skipTest("R068 guard not yet implemented")
+        altered=self.src.replace(
+            "SHA256.HashData(pinnedInstaller)",
+            "SHA256.HashData(File.OpenRead(finalPath))")
+        self.assertNotEqual(altered,self.src)
+        with self.assertRaises(AssertionError):
+            require_installer_stage_pin(altered)
+
+    def test_r068_denies_stage_digest_comparison_removed(self):
+        if "using var pinnedInstaller = new FileStream(" not in self.src:
+            self.skipTest("R068 guard not yet implemented")
+        altered=self.src.replace(
+            "pinnedSha.Equals(actual, StringComparison.OrdinalIgnoreCase)",
+            "pinnedSha.Length > 0")
+        self.assertNotEqual(altered,self.src)
+        with self.assertRaises(AssertionError):
+            require_installer_stage_pin(altered)
+
+    def test_r068_denies_staged_file_reparse_guard_removed(self):
+        if "using var pinnedInstaller = new FileStream(" not in self.src:
+            self.skipTest("R068 guard not yet implemented")
+        altered=self.src.replace(
+            "File.GetAttributes(finalPath) & FileAttributes.ReparsePoint",
+            "File.GetAttributes(finalPath) & FileAttributes.Hidden")
+        self.assertNotEqual(altered,self.src)
+        with self.assertRaises(AssertionError):
+            require_installer_stage_pin(altered)
+
+    def test_r068_denies_staging_dir_reparse_guard_removed(self):
+        if "using var pinnedInstaller = new FileStream(" not in self.src:
+            self.skipTest("R068 guard not yet implemented")
+        altered=self.src.replace(
+            "File.GetAttributes(UpdatesDir) & FileAttributes.ReparsePoint",
+            "File.GetAttributes(UpdatesDir) & FileAttributes.Hidden")
+        self.assertNotEqual(altered,self.src)
+        with self.assertRaises(AssertionError):
+            require_installer_stage_pin(altered)
+
+    def test_r068_denies_hash_after_process_start(self):
+        if "using var pinnedInstaller = new FileStream(" not in self.src:
+            self.skipTest("R068 guard not yet implemented")
+        token="var installer = Process.Start(psi);"
+        altered=self.src.replace(
+            token,"var installer = Process.Start(psi);\n"
+            "            // disallow delaying verification until after start\n"
+            "            var pinnedSha = Convert.ToHexString(SHA256.HashData(pinnedInstaller));"
+        ).replace(
+            "var pinnedSha = Convert.ToHexString(SHA256.HashData(pinnedInstaller));\n",
+            "",1)
+        self.assertNotEqual(altered,self.src)
+        with self.assertRaises(AssertionError):
+            require_installer_stage_pin(altered)
 
 
 if __name__ == "__main__":

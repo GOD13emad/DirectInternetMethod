@@ -351,6 +351,19 @@ internal static class Program
             }
             File.Move(partPath, finalPath); // Never overwrite a pending/foreign installer.
 
+            // The .part checksum is not proof that finalPath is still that file:
+            // a writable/replaced pathname between verification and CreateProcess
+            // could launch different bytes. Reject junctions and pin one native
+            // file object, with no shared WRITE or DELETE, through Process.Start.
+            if ((File.GetAttributes(finalPath) & FileAttributes.ReparsePoint) != 0 ||
+                (File.GetAttributes(UpdatesDir) & FileAttributes.ReparsePoint) != 0)
+                throw new CryptographicException("Owned installer stage or directory is a reparse point.");
+            using var pinnedInstaller = new FileStream(
+                finalPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            var pinnedSha = Convert.ToHexString(SHA256.HashData(pinnedInstaller));
+            if (!pinnedSha.Equals(actual, StringComparison.OrdinalIgnoreCase))
+                throw new CryptographicException("Owned installer staging bytes changed before launch.");
+
             var installDir = GetRegisteredInstallDirectory();
 
             WriteJsonAtomic(PendingUpdatePath, new
