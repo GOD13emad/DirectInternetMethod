@@ -83,6 +83,51 @@ def require_installer_stage_pin(source):
     return True
 
 
+
+def require_owned_updater_acl_guard(source):
+    begin=source.find("    static void AssertNoUntrustedAclRights(")
+    end=source.find("    static async Task DownloadWithSystemCurlAsync(",begin)
+    if begin<0 or end<0:
+        raise AssertionError("R069_ACL_INSPECTION_HELPER_MISSING")
+    method=source[begin:end]
+    required=(
+        "new DirectoryInfo(directory)",
+        "FileAttributes.ReparsePoint",
+        "GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner)",
+        "GetOwner(typeof(SecurityIdentifier))",
+        "WellKnownSidType.LocalSystemSid",
+        "WellKnownSidType.BuiltinAdministratorsSid",
+        "GetAccessRules(true, true, typeof(SecurityIdentifier))",
+        "PropagationFlags.InheritOnly",
+        "(rule.FileSystemRights & forbiddenRights) != 0",
+        "AssertNoUntrustedAclRights(RuntimeDir,",
+        "FileSystemRights.DeleteSubdirectoriesAndFiles",
+        "AssertNoUntrustedAclRights(UpdatesDir,",
+        "FileSystemRights.Write | FileSystemRights.Delete",
+    )
+    for fragment in required:
+        if fragment not in method:
+            raise AssertionError("R069_ACL_REQUIRED_FRAGMENT_MISSING:"+fragment)
+    start=source.index("    static async Task RunUpdateAsync()")
+    finish=source.index("    static async Task RunActionAsync(",start)
+    update=source[start:finish]
+    ordered=(
+        "Directory.CreateDirectory(UpdatesDir);",
+        "VerifyUpdaterStagingCustody();",
+        "UpdateHttp.GetStringAsync(package.ChecksumsUrl",
+        "DownloadWithSystemCurlAsync(package.InstallerUrl",
+    )
+    last=0
+    for fragment in ordered:
+        index=update.find(fragment,last)
+        if index<0:
+            raise AssertionError("R069_ACL_CHECK_NOT_BEFORE_DOWNLOAD:"+fragment)
+        last=index+len(fragment)
+    if "SetAccessControl(" in method or "SetAccessControl(" in update:
+        raise AssertionError("R069_SILENT_NATIVE_ACL_CHANGE_FORBIDDEN")
+    return True
+
+
 class TestSystemCurlProvenance(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -205,6 +250,32 @@ class TestSystemCurlProvenance(unittest.TestCase):
         self.assertNotEqual(altered,self.src)
         with self.assertRaises(AssertionError):
             require_installer_stage_pin(altered)
+
+
+
+    def test_r069_owner_private_staging_acl_required_before_download(self):
+        self.assertTrue(require_owned_updater_acl_guard(self.src))
+
+    def test_r069_five_hostile_acl_source_mutations_fail_closed(self):
+        if "    static void AssertNoUntrustedAclRights(" not in self.src:
+            self.skipTest("R069 not yet implemented; negative-first positive is RED")
+        changes=(
+            ("VerifyUpdaterStagingCustody();","// removed ACL preflight"),
+            ("GetAccessRules(true, true, typeof(SecurityIdentifier))",
+             "GetAccessRules(true, false, typeof(SecurityIdentifier))"),
+            ("FileSystemRights.Write | FileSystemRights.Delete",
+             "FileSystemRights.Delete"),
+            ("GetOwner(typeof(SecurityIdentifier))",
+             "GetGroup(typeof(SecurityIdentifier))"),
+            ("(rule.FileSystemRights & forbiddenRights) != 0",
+             "false"),
+        )
+        for before,after in changes:
+            with self.subTest(removal=before):
+                changed=self.src.replace(before,after)
+                self.assertNotEqual(changed,self.src)
+                with self.assertRaises(AssertionError):
+                    require_owned_updater_acl_guard(changed)
 
 
 if __name__ == "__main__":

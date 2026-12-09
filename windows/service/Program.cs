@@ -4,6 +4,8 @@ using System.Reflection;
 using Microsoft.Win32;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
 
@@ -257,6 +259,48 @@ internal static class Program
         return full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
     }
 
+    // The updater runs as a privileged service. Existing user-writable ACLs
+    // are a security HOLD, not an invitation to silently rewrite OS policy.
+    static void AssertNoUntrustedAclRights(string directory, FileSystemRights forbiddenRights)
+    {
+        var info = new DirectoryInfo(directory);
+        if (!info.Exists || (info.Attributes & FileAttributes.ReparsePoint) != 0)
+            throw new CryptographicException("Updater staging directory is missing or redirected.");
+
+        var acl = info.GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner);
+        var owner = acl.GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier
+            ?? throw new CryptographicException("Updater staging directory owner is unavailable.");
+        if (!owner.IsWellKnown(WellKnownSidType.LocalSystemSid) &&
+            !owner.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid))
+            throw new CryptographicException("Updater staging directory owner is untrusted.");
+        foreach (FileSystemAccessRule rule in acl.GetAccessRules(true, true, typeof(SecurityIdentifier)))
+        {
+            // Inherit-only ACEs do not apply to this directory itself.
+            if (rule.AccessControlType != AccessControlType.Allow ||
+                (rule.PropagationFlags & PropagationFlags.InheritOnly) != 0)
+                continue;
+            var sid = (SecurityIdentifier)rule.IdentityReference;
+            if (sid.IsWellKnown(WellKnownSidType.LocalSystemSid) ||
+                sid.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid))
+                continue;
+            if ((rule.FileSystemRights & forbiddenRights) != 0)
+                throw new CryptographicException("Updater staging directory allows untrusted mutation.");
+        }
+    }
+
+    static void VerifyUpdaterStagingCustody()
+    {
+        // A non-privileged caller must not replace the updates DIRECTORY.
+        AssertNoUntrustedAclRights(RuntimeDir,
+            FileSystemRights.Delete | FileSystemRights.DeleteSubdirectoriesAndFiles |
+            FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership);
+        // Nor may it precreate, rename, delete, overwrite or own staged executables.
+        AssertNoUntrustedAclRights(UpdatesDir,
+            FileSystemRights.Write | FileSystemRights.Delete |
+            FileSystemRights.DeleteSubdirectoriesAndFiles |
+            FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership);
+    }
+
     static async Task DownloadWithSystemCurlAsync(string url, string destination, CancellationToken ct)
     {
         // Resolve the updater helper exclusively from the Windows-owned system directory.
@@ -331,6 +375,7 @@ internal static class Program
             }
 
             Directory.CreateDirectory(UpdatesDir);
+            VerifyUpdaterStagingCustody();
             var sumsText = await UpdateHttp.GetStringAsync(package.ChecksumsUrl, timeout.Token);
             var expected = ParseExpectedSha256(sumsText, package.InstallerName);
             if (!expected.Equals(package.ApiSha256, StringComparison.OrdinalIgnoreCase))
