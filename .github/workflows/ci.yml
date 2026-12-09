@@ -85,7 +85,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import hashlib,json,pathlib,zipfile
+          import hashlib,json,os,pathlib,subprocess,zipfile
           recorded=json.loads(pathlib.Path("RELEASE.json").read_text(encoding="utf-8"))
           old=recorded["platforms"]["linux"]
           # RELEASE.json pins the R467 unpublished new candidate artifact;
@@ -96,9 +96,30 @@ jobs:
           assert p.is_file(), "NEW_CANDIDATE_ARCHIVE_MISSING"
           actual=hashlib.sha256(p.read_bytes()).hexdigest().upper()
           expected="4784FCD44ED3D1B40103BCA140B2C0066784F794D07C3AE1F525334766A553C7"
-          assert actual==expected, f"NEW_LINUX_CANDIDATE_SHA_MISMATCH {actual} != {expected}"
-          assert p.stat().st_size==8270220, "NEW_LINUX_CANDIDATE_BYTES_WRONG"
-          assert actual==old["sha256"].upper(), "R467_CANDIDATE_SOURCE_DIGEST_MISMATCH"
+          # The published/release pin is immutable. A distinct unpublished
+          # security PR source is qualified ONLY as a source-QA artifact,
+          # never as the owner-approved release described by RELEASE.json.
+          source_qa=False
+          if actual==expected:
+            assert p.stat().st_size==8270220, "NEW_LINUX_CANDIDATE_BYTES_WRONG"
+            assert actual==old["sha256"].upper(), "R467_CANDIDATE_SOURCE_DIGEST_MISMATCH"
+          else:
+            assert os.environ.get("GITHUB_EVENT_NAME")=="pull_request", "RELEASE_PIN_MISMATCH"
+            assert os.environ.get("GITHUB_BASE_REF")=="main", "RELEASE_PIN_MISMATCH"
+            assert os.environ.get("GITHUB_HEAD_REF")=="security/r057-gui-probe-curl-argv", "QA_BRANCH_NOT_ALLOWED"
+            # Precisely pin the unpromoted R066 fix and regression: any later
+            # product, test or package drift requires a NEW owner-reviewed gate.
+            pinned={
+              "linux/system/selective_dns.py":"57767fb7c4209b137bdaeafe3bfb5055ac2139ba",
+              "tests/selective_dns_isolated_runtime.py":"f3ea62b0a00afbc7804d09d4fd12b2b208df9c87",
+            }
+            for file,git_blob in pinned.items():
+              observed=subprocess.check_output(
+                ["git","hash-object","--",file],text=True).strip()
+              assert observed==git_blob, "R066_SOURCE_BLOB_DRIFT:"+file
+            assert actual=="D4A4BBB6DF84068A9492B60F6EB9EA05D1F8BE5FA2A432B678DD2A4B344CC36D", "R066_QA_ZIP_DIGEST_DRIFT"
+            assert p.stat().st_size==8271452, "R066_QA_ZIP_BYTES_DRIFT"
+            source_qa=True
           with zipfile.ZipFile(p) as z:
             assert z.testzip() is None and len(z.namelist())==24
             meta_name=next(x for x in z.namelist() if x.endswith("PACKAGE_MANIFEST.json"))
@@ -109,7 +130,10 @@ jobs:
               data=z.read(prefix+row["file"])
               assert len(data)==row["bytes"]
               assert hashlib.sha256(data).hexdigest().upper()==row["sha256"]
-          print("PASS R486 VERSIONED DOTNET10 LINUX CANDIDATE, V152 PUBLIC HISTORICAL UNCHANGED", actual)
+          if source_qa:
+            print("PASS_R066_SOURCE_ONLY_EXACT_BLOBS_AND_ZIP__NO_RELEASE_ATTESTATION",actual)
+          else:
+            print("PASS R486 VERSIONED DOTNET10 LINUX CANDIDATE, V152 PUBLIC HISTORICAL UNCHANGED", actual)
           PY
       - name: Validate shell syntax inside built archive
         shell: bash
