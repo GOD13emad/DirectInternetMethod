@@ -59,6 +59,29 @@ def check(source: str) -> None:
     if "await p.StandardOutput.ReadToEndAsync()" in method or "await p.StandardError.ReadToEndAsync()" in method:
         raise AssertionError("STATUS_SEQUENTIAL_PIPE_READ_DEADLOCK")
 
+    # ProbeAsync also captures curl stderr. Both pipes must be consumed to avoid
+    # a child/parent deadlock on sufficiently large diagnostic output.
+    probe_signature = "async Task<ProbeResult> ProbeAsync("
+    if source.count(probe_signature) != 1:
+        raise AssertionError("PROBE_METHOD_MUST_BE_UNIQUE")
+    probe_start = source.index(probe_signature)
+    probe_end = source.find("\n    static string FmtHttp(", probe_start)
+    if probe_end < 0:
+        raise AssertionError("PROBE_METHOD_BOUNDARY_MISSING")
+    probe = source[probe_start:probe_end]
+    probe_drain = (
+        "var stdoutTask = p.StandardOutput.ReadToEndAsync();",
+        "var stderrTask = p.StandardError.ReadToEndAsync();",
+        "await p.WaitForExitAsync();",
+        "var stdout = await stdoutTask;",
+        "await stderrTask;",
+    )
+    probe_positions = [probe.find(fragment) for fragment in probe_drain]
+    if -1 in probe_positions or probe_positions != sorted(probe_positions):
+        raise AssertionError("PROBE_REDIRECTED_PIPES_MUST_DRAIN_CONCURRENTLY")
+    if "await p.StandardOutput.ReadToEndAsync()" in probe or "await p.StandardError.ReadToEndAsync()" in probe:
+        raise AssertionError("PROBE_SEQUENTIAL_PIPE_READ_DEADLOCK")
+
 
 def main() -> int:
     source = SOURCE.read_text(encoding="utf-8")
@@ -74,6 +97,12 @@ def main() -> int:
         source.replace(
             "var errorTask = p.StandardError.ReadToEndAsync();\n        await p.WaitForExitAsync();",
             "await p.WaitForExitAsync();\n        var errorTask = p.StandardError.ReadToEndAsync();", 1),
+        source.replace(
+            "var stdoutTask = p.StandardOutput.ReadToEndAsync();",
+            "var stdout = await p.StandardOutput.ReadToEndAsync();", 1),
+        source.replace(
+            "var stderrTask = p.StandardError.ReadToEndAsync();\n            await p.WaitForExitAsync();",
+            "await p.WaitForExitAsync();\n            var stderrTask = p.StandardError.ReadToEndAsync();", 1),
     )
     for i, mutated in enumerate(mutations, start=1):
         try:
@@ -81,7 +110,7 @@ def main() -> int:
         except AssertionError:
             continue
         raise AssertionError("HOSTILE_MUTATION_UNDETECTED:" + str(i))
-    print("R063_STATUS_PWSH_ARGV_STATIC_PASS: 1 positive, 6 expected negative; no process spawned")
+    print("R063_STATUS_PWSH_ARGV_STATIC_PASS: 1 positive, 8 expected negative; no process spawned")
     return 0
 
 
