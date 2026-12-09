@@ -191,9 +191,13 @@ public partial class MainWindow : Window
         })
             psi.ArgumentList.Add(argument);
         using var p = Process.Start(psi) ?? throw new InvalidOperationException("Unable to start PowerShell 7.");
-        var output = await p.StandardOutput.ReadToEndAsync();
-        var error = await p.StandardError.ReadToEndAsync();
+        // Drain both redirected pipes before waiting: a full stderr pipe can
+        // otherwise block the child while stdout is awaited to EOF.
+        var outputTask = p.StandardOutput.ReadToEndAsync();
+        var errorTask = p.StandardError.ReadToEndAsync();
         await p.WaitForExitAsync();
+        var output = await outputTask;
+        var error = await errorTask;
         if (p.ExitCode != 0) throw new InvalidOperationException(string.IsNullOrWhiteSpace(error) ? $"Status backend exited {p.ExitCode}." : error.Trim());
         return output;
     }

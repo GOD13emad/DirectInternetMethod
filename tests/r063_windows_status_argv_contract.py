@@ -44,6 +44,20 @@ def check(source: str) -> None:
         raise AssertionError("UNSAFE_STRING_ARGUMENT_BUILDER")
     if "RunPwshCaptureAsync(string " in source:
         raise AssertionError("CALLER_CONTROLLED_STATUS_SCRIPT")
+    # Both redirected streams must be drained before awaiting process exit or
+    # either complete stream; large stderr output otherwise deadlocks the GUI.
+    drain_sequence = (
+        "var outputTask = p.StandardOutput.ReadToEndAsync();",
+        "var errorTask = p.StandardError.ReadToEndAsync();",
+        "await p.WaitForExitAsync();",
+        "var output = await outputTask;",
+        "var error = await errorTask;",
+    )
+    drain_positions = [method.find(fragment) for fragment in drain_sequence]
+    if -1 in drain_positions or drain_positions != sorted(drain_positions):
+        raise AssertionError("STATUS_REDIRECTED_PIPES_MUST_DRAIN_CONCURRENTLY")
+    if "await p.StandardOutput.ReadToEndAsync()" in method or "await p.StandardError.ReadToEndAsync()" in method:
+        raise AssertionError("STATUS_SEQUENTIAL_PIPE_READ_DEADLOCK")
 
 
 def main() -> int:
@@ -54,6 +68,12 @@ def main() -> int:
         source.replace('"-File",', '"-Command",', 1),
         source.replace('Path.Combine(appDir, "Status.ps1")', 'Path.Combine(appDir, script)', 1),
         source.replace("await RunPwshCaptureAsync();", 'await RunPwshCaptureAsync("Status.ps1", "-Json");', 1),
+        source.replace(
+            "var outputTask = p.StandardOutput.ReadToEndAsync();",
+            "var output = await p.StandardOutput.ReadToEndAsync();", 1),
+        source.replace(
+            "var errorTask = p.StandardError.ReadToEndAsync();\n        await p.WaitForExitAsync();",
+            "await p.WaitForExitAsync();\n        var errorTask = p.StandardError.ReadToEndAsync();", 1),
     )
     for i, mutated in enumerate(mutations, start=1):
         try:
@@ -61,7 +81,7 @@ def main() -> int:
         except AssertionError:
             continue
         raise AssertionError("HOSTILE_MUTATION_UNDETECTED:" + str(i))
-    print("R063_STATUS_PWSH_ARGV_STATIC_PASS: 1 positive, 4 expected negative; no process spawned")
+    print("R063_STATUS_PWSH_ARGV_STATIC_PASS: 1 positive, 6 expected negative; no process spawned")
     return 0
 
 
