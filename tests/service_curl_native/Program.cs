@@ -131,6 +131,19 @@ try
             (x.FileSystemRights & FileSystemRights.Write) != 0))
         throw new InvalidOperationException("R070_NATIVE_PRIVATE_DIR_NOT_PRIVATE");
     Console.WriteLine("R070_NATIVE_TEMP_ACL_PRIVATE_PASS");
+    // R073: nested privileged DNS runtime must not inherit user-writable ACLs.
+    // Hosted Windows disposable scratch only; no owner ProgramData is accessed.
+    var dnsRuntimeDir = Path.Combine(protectedDir, "DnsRuntime");
+    FileSystemAclExtensions.CreateDirectory(privateAcl, dnsRuntimeDir);
+    var dnsAcl = new DirectoryInfo(dnsRuntimeDir).GetAccessControl(AccessControlSections.Access);
+    if (!dnsAcl.AreAccessRulesProtected ||
+        dnsAcl.GetAccessRules(true, true, typeof(SecurityIdentifier))
+            .Cast<FileSystemAccessRule>().Any(x =>
+                ((SecurityIdentifier)x.IdentityReference).Equals(userSid) &&
+                x.AccessControlType == AccessControlType.Allow &&
+                (x.FileSystemRights & FileSystemRights.Write) != 0))
+        throw new InvalidOperationException("R073_DNS_RUNTIME_USER_WRITABLE");
+    Console.WriteLine("R073_NATIVE_TEMP_DNS_RUNTIME_ACL_PASS");
 
     Console.WriteLine(JsonSerializer.Serialize(new
     {

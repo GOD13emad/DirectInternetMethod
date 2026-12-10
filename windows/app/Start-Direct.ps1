@@ -23,7 +23,8 @@ $ScopeFile=Join-Path $UserConfigDir 'scope.txt'
 $RuntimeOwnerRoot=Join-Path $env:ProgramData 'DirectInternetMethod'
 $PrivateStateDir=Join-Path $RuntimeOwnerRoot 'PrivilegedState'
 $RuntimeHostList=Join-Path $PrivateStateDir 'runtime-hosts.txt'
-$Runtime=Join-Path $env:ProgramData 'DirectDnsDpiHarness'
+$LegacyRuntime=Join-Path $env:ProgramData 'DirectDnsDpiHarness'
+$Runtime=Join-Path $PrivateStateDir 'DnsRuntime'
 $RuntimeCtrld=Join-Path $Runtime 'ctrld'
 $RuntimeConfig=Join-Path $RuntimeCtrld 'ctrld.toml'
 $StatePath=Join-Path $Runtime 'state.json'
@@ -239,7 +240,9 @@ function Rollback($s){
 function Assert-PrivilegedHostListCustody {
     # The parent permits user-owned UserConfig. Only the SYSTEM-created
     # PrivilegedState child may hold generated, elevated-only hostlist data.
-    foreach($path in @($RuntimeOwnerRoot,$PrivateStateDir)){
+    $custodyPaths=@($RuntimeOwnerRoot,$PrivateStateDir,$Runtime)
+    if(Test-Path -LiteralPath $RuntimeCtrld){$custodyPaths+=,$RuntimeCtrld}
+    foreach($path in $custodyPaths){
         $item=Get-Item -LiteralPath $path -Force -ErrorAction Stop
         if(-not $item.PSIsContainer -or
            ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){
@@ -255,7 +258,7 @@ function Assert-PrivilegedHostListCustody {
             [Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
             [Security.AccessControl.FileSystemRights]::ChangePermissions -bor
             [Security.AccessControl.FileSystemRights]::TakeOwnership)
-        if($path -eq $PrivateStateDir){
+        if($path -ne $RuntimeOwnerRoot){
             $forbidden=$forbidden -bor [Security.AccessControl.FileSystemRights]::Write
         }
         foreach($ace in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])){
@@ -280,6 +283,9 @@ if(-not(Test-Admin)){
  exit $p.ExitCode
 }
 
+if(Test-Path -LiteralPath $LegacyRuntime){
+    throw 'LEGACY_DNS_RUNTIME_RECONCILIATION_REQUIRED'
+}
 Assert-PrivilegedHostListCustody
 New-Item -ItemType Directory -Force -Path $Runtime,(Join-Path $Root 'evidence')|Out-Null
 $files=@{

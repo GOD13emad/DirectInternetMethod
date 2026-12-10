@@ -134,6 +134,12 @@ internal static class Program
 
     // UserConfig stays separate: service state is secured with an explicit DACL.
     static string PrivateStateDir => Path.Combine(RuntimeDir, "PrivilegedState");
+    static string DnsRuntimeDir => Path.Combine(PrivateStateDir, "DnsRuntime");
+    static string LegacyDnsRuntimeDir => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+        "DirectDnsDpiHarness");
+    static string LegacyNetworkStatePath => Path.Combine(LegacyDnsRuntimeDir, "state.json");
+    static string LegacyCtrldDir => Path.Combine(LegacyDnsRuntimeDir, "ctrld");
     static string LogPath => Path.Combine(PrivateStateDir, "service.log");
     static string ActionStatusPath => Path.Combine(PrivateStateDir, "action-status.json");
 
@@ -147,9 +153,17 @@ internal static class Program
     static string LegacyUpdatesDir => Path.Combine(RuntimeDir, "updates");
     // Only one owned staging installer may exist for an active update.
     static string OwnedUpdateInstallerPath => Path.Combine(UpdatesDir, "DirectInternetMethod-update-stage.exe");
-    static string NetworkStatePath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-        "DirectDnsDpiHarness", "state.json");
+    static string NetworkStatePath => Path.Combine(DnsRuntimeDir, "state.json");
+
+    static void RejectLegacyDnsRuntime()
+    {
+        // Preserve old installation evidence; do not auto-import, erase or
+        // write through a historically user-writable runtime.
+        if (Directory.Exists(LegacyDnsRuntimeDir) ||
+            File.Exists(LegacyNetworkStatePath) || Directory.Exists(LegacyCtrldDir))
+            throw new InvalidOperationException(
+                "Legacy DirectDnsDpiHarness runtime requires owner reconciliation.");
+    }
 
     static readonly HttpClient UpdateHttp = CreateUpdateHttp();
 
@@ -330,6 +344,12 @@ internal static class Program
             FileSystemRights.Write | FileSystemRights.Delete |
             FileSystemRights.DeleteSubdirectoriesAndFiles |
             FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership);
+        // DNS state and ctrld config must be in a separate protected child.
+        FileSystemAclExtensions.CreateDirectory(BuildPrivateStateAcl(), DnsRuntimeDir);
+        AssertNoUntrustedAclRights(DnsRuntimeDir,
+            FileSystemRights.Write | FileSystemRights.Delete |
+            FileSystemRights.DeleteSubdirectoriesAndFiles |
+            FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership);
     }
 
     static void VerifyUpdaterStagingCustody()
@@ -396,6 +416,7 @@ internal static class Program
         try
         {
             EnsurePrivateStateDirectory();
+            RejectLegacyDnsRuntime();
             // Legacy pending/installer evidence is preserved for owner-controlled
             // reconciliation. Never run two different staging layouts at once.
             if (File.Exists(LegacyPendingUpdatePath) ||
@@ -613,6 +634,8 @@ internal static class Program
 
         try
         {
+            EnsurePrivateStateDirectory();
+            RejectLegacyDnsRuntime();
             var script = Path.Combine(AppContext.BaseDirectory, scriptName);
             if (!File.Exists(script))
             {

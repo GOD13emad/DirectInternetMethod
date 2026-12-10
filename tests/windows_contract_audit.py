@@ -63,6 +63,36 @@ check("ui_layout_rounding", 'UseLayoutRounding="True"' in xaml and 'SnapsToDevic
 check("ui_footer_responsive_no_stack_overflow", '<WrapPanel Orientation="Horizontal">' in xaml and 'TextWrapping="Wrap"' in xaml and '<ColumnDefinition Width="360"/>' in xaml)
 check("target_hostlist_scope", "^gemini.google.com" in hostlist.splitlines() and all(x not in hostlist.splitlines() for x in ("pornhub.com","phncdn.com","xvideos.com","xnxx.com","xhamster.com")) and all(x in adult_fallback.splitlines() for x in ("pornhub.com","phncdn.com","xvideos.com","xvideos-cdn.com","xvcdn.com","xnxx.com","xnxx-cdn.com","xhamster.com","xhcdn.com","redtube.com","rdtcdn.com")))
 check("critical_global_services_hostlist", all(x in hostlist.splitlines() for x in ("openai.com","chatgpt.com","oaistatic.com","oaiusercontent.com","github.com","githubusercontent.com","githubassets.com","reddit.com","redditstatic.com","redditmedia.com","redd.it")))
+check("r073_dns_runtime_private_custody",
+    all(x in svc for x in (
+        'static string DnsRuntimeDir => Path.Combine(PrivateStateDir, "DnsRuntime");',
+        'static string NetworkStatePath => Path.Combine(DnsRuntimeDir, "state.json");',
+        'FileSystemAclExtensions.CreateDirectory(BuildPrivateStateAcl(), DnsRuntimeDir);',
+        'AssertNoUntrustedAclRights(DnsRuntimeDir,',
+        'RejectLegacyDnsRuntime();'))
+    and all(x in start for x in (
+        "$Runtime=Join-Path $PrivateStateDir 'DnsRuntime'",
+        "foreach($path in $custodyPaths)",
+        "LEGACY_DNS_RUNTIME_RECONCILIATION_REQUIRED"))
+    and all(
+        "$Runtime=Join-Path $PrivateStateDir 'DnsRuntime'" in script
+        and "function Assert-PrivateDnsRuntimeCustody {" in script
+        and "Assert-PrivateDnsRuntimeCustody" in script
+        and "DNS_PRIVATE_RUNTIME_UNTRUSTED_MUTATION" in script
+        and "LEGACY_DNS_RUNTIME_RECONCILIATION_REQUIRED" in script
+        for script in (stop,recovery))
+    and all(x in status for x in (
+        r"DirectInternetMethod\PrivilegedState\DnsRuntime\state.json",
+        "legacyRuntimeUnreconciled"))
+    and '"DirectInternetMethod", "PrivilegedState", "DnsRuntime", "state.json"' in gui
+    and all(x in iss for x in (
+        r"{commonappdata}\DirectInternetMethod\PrivilegedState\DnsRuntime\ctrld\ctrld.toml",
+        r"{commonappdata}\DirectInternetMethod\PrivilegedState\DnsRuntime\state.json",
+        r"{commonappdata}\DirectInternetMethod\PrivilegedState\pending-update.json",
+        "if DirExists(LegacyRuntime) then"))
+    and r"DirectDnsDpiHarness\state.json" not in iss
+    and r"DirectDnsDpiHarness\ctrld\ctrld.toml" not in iss)
+
 check("custom_site_hostlist", all(x in start for x in ("$CustomHosts=Join-Path $UserConfigDir 'custom-hosts.txt'","$PrivateStateDir=Join-Path $RuntimeOwnerRoot 'PrivilegedState'", "$RuntimeHostList=Join-Path $PrivateStateDir 'runtime-hosts.txt'", "function Assert-PrivilegedHostListCustody {", "Get-Acl -LiteralPath $path -ErrorAction Stop", "Assert-PrivilegedHostListCustody","USER_CONFIG_INVALID","WriteAllLines($RuntimeHostList")) and all(x in gui for x in ("CustomSites_Click","NormalizeCustomSite","customHostsPath","Maximum 256 entries")) and 'Content="Custom Sites"' in xaml and 'DirectInternetMethod\\UserConfig' in iss and 'users-modify' in iss)
 check("strategy_profiles", all(x in start for x in ("$StrategyFile=Join-Path $UserConfigDir 'strategy.txt'","balanced","compatibility","strong","fakedsplit","hostfakesplit","sniext+1","STRATEGY_INVALID")) and all(x in gui for x in ("Strategy_Click","strategyPath","Compatibility","Strong")) and 'Content="Strategy"' in xaml)
 check("all_sites_scope_optional_default_targeted", all(x in start for x in ("$ScopeFile=Join-Path $UserConfigDir 'scope.txt'","$scope='targeted'","all-sites","SCOPE_INVALID","Add-ScopeHost")) and all(x in gui for x in ("scopePath","Apply DPI strategy to all web sites (experimental)","all-sites","targeted")))

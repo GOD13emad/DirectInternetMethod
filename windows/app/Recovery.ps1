@@ -4,7 +4,10 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 
 $Root=Split-Path $PSScriptRoot -Parent
-$Runtime=Join-Path $env:ProgramData 'DirectDnsDpiHarness'
+$RuntimeOwnerRoot=Join-Path $env:ProgramData 'DirectInternetMethod'
+$PrivateStateDir=Join-Path $RuntimeOwnerRoot 'PrivilegedState'
+$LegacyRuntime=Join-Path $env:ProgramData 'DirectDnsDpiHarness'
+$Runtime=Join-Path $PrivateStateDir 'DnsRuntime'
 $StatePath=Join-Path $Runtime 'state.json'
 $RuntimeCtrld=Join-Path $Runtime 'ctrld'
 $RuntimeConfig=Join-Path $RuntimeCtrld 'ctrld.toml'
@@ -41,6 +44,47 @@ if(-not(IsAdmin)){
  $p=Start-Process pwsh.exe -Verb RunAs -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',$PSCommandPath) -Wait -PassThru
  exit $p.ExitCode
 }
+
+function Assert-PrivateDnsRuntimeCustody {
+    $paths=@($RuntimeOwnerRoot,$PrivateStateDir,$Runtime)
+    if(Test-Path -LiteralPath $RuntimeCtrld){$paths+=,$RuntimeCtrld}
+    foreach($path in $paths){
+        $item=Get-Item -LiteralPath $path -Force -ErrorAction Stop
+        if(-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){
+            throw 'DNS_PRIVATE_RUNTIME_REDIRECTED'
+        }
+        $acl=Get-Acl -LiteralPath $path -ErrorAction Stop
+        $owner=$acl.GetOwner([Security.Principal.SecurityIdentifier])
+        if((-not $owner.IsWellKnown([Security.Principal.WellKnownSidType]::LocalSystemSid)) -and
+           (-not $owner.IsWellKnown([Security.Principal.WellKnownSidType]::BuiltinAdministratorsSid))){
+            throw 'DNS_PRIVATE_RUNTIME_OWNER_UNTRUSTED'
+        }
+        $forbidden=([Security.AccessControl.FileSystemRights]::Delete -bor
+            [Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
+            [Security.AccessControl.FileSystemRights]::ChangePermissions -bor
+            [Security.AccessControl.FileSystemRights]::TakeOwnership)
+        if($path -ne $RuntimeOwnerRoot){
+            $forbidden=$forbidden -bor [Security.AccessControl.FileSystemRights]::Write
+        }
+        foreach($ace in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])){
+            if($ace.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow -or
+               ($ace.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly)){
+                continue
+            }
+            $sid=[Security.Principal.SecurityIdentifier]$ace.IdentityReference
+            if($sid.IsWellKnown([Security.Principal.WellKnownSidType]::LocalSystemSid) -or
+               $sid.IsWellKnown([Security.Principal.WellKnownSidType]::BuiltinAdministratorsSid)){
+                continue
+            }
+            if($ace.FileSystemRights -band $forbidden){throw 'DNS_PRIVATE_RUNTIME_UNTRUSTED_MUTATION'}
+        }
+    }
+}
+
+if(Test-Path -LiteralPath $LegacyRuntime){
+    throw 'LEGACY_DNS_RUNTIME_RECONCILIATION_REQUIRED'
+}
+Assert-PrivateDnsRuntimeCustody
 
 function Safe-Contains($Value,[string]$Needle){
  try{$s=[string]$Value;return ($s.Length -gt 0 -and $s.Contains($Needle,[StringComparison]::OrdinalIgnoreCase))}catch{return $false}

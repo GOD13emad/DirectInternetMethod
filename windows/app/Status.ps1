@@ -6,7 +6,9 @@ $ErrorActionPreference='SilentlyContinue'
 
 $Root=Split-Path $PSScriptRoot -Parent
 $PrivilegedRoot=Join-Path $env:ProgramFiles 'DirectInternetMethod\Privileged'
-$StatePath=Join-Path $env:ProgramData 'DirectDnsDpiHarness\state.json'
+$StatePath=Join-Path $env:ProgramData 'DirectInternetMethod\PrivilegedState\DnsRuntime\state.json'
+$LegacyRuntime=Join-Path $env:ProgramData 'DirectDnsDpiHarness'
+$legacyRuntimeUnreconciled=Test-Path -LiteralPath $LegacyRuntime
 $Ula='fd53:4444:48::53'
 $LoopbackRoute=Get-NetRoute -AddressFamily IPv6 -DestinationPrefix '::1/128' -ErrorAction SilentlyContinue | Sort-Object RouteMetric | Select-Object -First 1
 $LoopbackIndex=if($LoopbackRoute){[int]$LoopbackRoute.InterfaceIndex}else{0}
@@ -118,9 +120,9 @@ $ownedHealthy=[bool](
 )
 $anyOwned=[bool]($state -or $ownedNrpt.Count -or $ula.Count -or $ctrld.pid -or $winws.pid)
 $conflict=[bool]($ownedHealthy -and $broad.Count -gt 0)
-$blocked=[bool]((-not $anyOwned) -and $broad.Count -gt 0)
+$blocked=[bool]($legacyRuntimeUnreconciled -or ((-not $anyOwned) -and $broad.Count -gt 0))
 
-$mode=if($conflict){'CONFLICT'}elseif($ownedHealthy){'ACTIVE'}elseif($anyOwned){'DEGRADED'}elseif($blocked){'BLOCKED'}else{'OFF'}
+$mode=if($legacyRuntimeUnreconciled){'BLOCKED'}elseif($conflict){'CONFLICT'}elseif($ownedHealthy){'ACTIVE'}elseif($anyOwned){'DEGRADED'}elseif($blocked){'BLOCKED'}else{'OFF'}
 
 $adapterDns=[string[]]@()
 if($route){
@@ -130,7 +132,7 @@ if($route){
 $reason=switch($mode){
  'ACTIVE' {'Direct Method resources are healthy.'}
  'CONFLICT' {'Direct Method resources are healthy, but another VPN/tunnel owns broad /1 routes.'}
- 'BLOCKED' {'Another VPN/tunnel owns broad /1 routes; disconnect it before Start.'}
+ 'BLOCKED' {if($legacyRuntimeUnreconciled){'Legacy DNS runtime needs owner reconciliation; network state unchanged.'}else{'Another VPN/tunnel owns broad /1 routes; disconnect it before Start.'}}
  'DEGRADED' {'Owned state/resources are incomplete or mismatched. Use Recovery.'}
  default {'Direct Method is off.'}
 }
@@ -143,6 +145,7 @@ $result=[ordered]@{
  reason=$reason
  statePhase=if($state){[string]$state.phase}else{$null}
  stateRootOk=$rootOk
+ legacyRuntimeUnreconciled=$legacyRuntimeUnreconciled
  ownedResourcesHealthy=$ownedHealthy
  externalRouteConflict=($conflict -or $blocked)
  interface=if($route){$route.Alias}else{$null}

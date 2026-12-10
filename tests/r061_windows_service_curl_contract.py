@@ -186,6 +186,53 @@ def require_r071_private_hostlist(script):
     return True
 
 
+
+def require_r073_dns_runtime(svc, start, stop, recovery, status, gui, installer):
+    required_service = (
+        'static string DnsRuntimeDir => Path.Combine(PrivateStateDir, "DnsRuntime");',
+        'static string NetworkStatePath => Path.Combine(DnsRuntimeDir, "state.json");',
+        'FileSystemAclExtensions.CreateDirectory(BuildPrivateStateAcl(), DnsRuntimeDir);',
+        'AssertNoUntrustedAclRights(DnsRuntimeDir,',
+        'RejectLegacyDnsRuntime();',
+    )
+    for term in required_service:
+        if term not in svc:
+            raise AssertionError("R073_SERVICE_MISSING_" + term)
+    for name, script in (("START", start), ("STOP", stop), ("RECOVERY", recovery)):
+        for term in ("$Runtime=Join-Path $PrivateStateDir 'DnsRuntime'",
+                     "LEGACY_DNS_RUNTIME_RECONCILIATION_REQUIRED"):
+            if term not in script:
+                raise AssertionError("R073_" + name + "_MISSING_" + term)
+        if "$Runtime=Join-Path $env:ProgramData 'DirectDnsDpiHarness'" in script:
+            raise AssertionError("R073_" + name + "_USER_WRITABLE_STATE")
+    if "foreach($path in $custodyPaths)" not in start or \
+       "Assert-PrivilegedHostListCustody" not in start:
+        raise AssertionError("R073_START_PARENT_ACL_MISSING")
+    for name, script in (("STOP",stop),("RECOVERY",recovery)):
+        if "function Assert-PrivateDnsRuntimeCustody {" not in script or \
+           "Assert-PrivateDnsRuntimeCustody" not in script or \
+           "DNS_PRIVATE_RUNTIME_UNTRUSTED_MUTATION" not in script or \
+           "Assert-PrivateDnsRuntimeCustody\n\n" not in script:
+            raise AssertionError("R073_" + name + "_ACL_MISSING")
+    if r"DirectInternetMethod\PrivilegedState\DnsRuntime\state.json" not in status or \
+       "legacyRuntimeUnreconciled" not in status:
+        raise AssertionError("R073_STATUS_MIGRATION")
+    if '"DirectInternetMethod", "PrivilegedState", "DnsRuntime", "state.json"' not in gui:
+        raise AssertionError("R073_GUI_MIGRATION")
+    for term in (
+        r"{commonappdata}\DirectInternetMethod\PrivilegedState\DnsRuntime\ctrld\ctrld.toml",
+        r"{commonappdata}\DirectInternetMethod\PrivilegedState\DnsRuntime\state.json",
+        r"{commonappdata}\DirectInternetMethod\PrivilegedState\pending-update.json",
+        "if DirExists(LegacyRuntime) then",
+    ):
+        if term not in installer:
+            raise AssertionError("R073_INSTALLER_MISSING_" + term)
+    if r"DirectDnsDpiHarness\state.json" in installer or \
+       r"DirectDnsDpiHarness\ctrld\ctrld.toml" in installer:
+        raise AssertionError("R073_INSTALLER_OLD_ACTIVE_PATH")
+    return True
+
+
 class TestSystemCurlProvenance(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -390,6 +437,51 @@ class TestSystemCurlProvenance(unittest.TestCase):
                 self.assertNotEqual(script,changed)
                 with self.assertRaises(AssertionError):
                     require_r071_private_hostlist(changed)
+
+
+    def test_r073_dns_runtime_lifecycle_contract(self):
+        def read(path):
+            return (ROOT / path).read_text(encoding="utf-8-sig")
+        self.assertTrue(require_r073_dns_runtime(
+            self.src, read("windows/app/Start-Direct.ps1"),
+            read("windows/app/Stop-Direct.ps1"),
+            read("windows/app/Recovery.ps1"), read("windows/app/Status.ps1"),
+            read("windows/gui/MainWindow.xaml.cs"),
+            read("windows/installer/DirectInternetMethod.iss")))
+
+    def test_r073_dangerous_runtime_mutations_are_rejected(self):
+        def read(path):
+            return (ROOT / path).read_text(encoding="utf-8-sig")
+        fields=[self.src, read("windows/app/Start-Direct.ps1"),
+            read("windows/app/Stop-Direct.ps1"),
+            read("windows/app/Recovery.ps1"), read("windows/app/Status.ps1"),
+            read("windows/gui/MainWindow.xaml.cs"),
+            read("windows/installer/DirectInternetMethod.iss")]
+        mutations=(
+            (0,'static string NetworkStatePath => Path.Combine(DnsRuntimeDir, "state.json");',
+               'static string NetworkStatePath => Path.Combine(LegacyDnsRuntimeDir, "state.json");'),
+            (0,'FileSystemAclExtensions.CreateDirectory(BuildPrivateStateAcl(), DnsRuntimeDir);',
+               'Directory.CreateDirectory(DnsRuntimeDir);'),
+            (1,"$Runtime=Join-Path $PrivateStateDir 'DnsRuntime'",
+               "$Runtime=Join-Path $env:ProgramData 'DirectDnsDpiHarness'"),
+            (2,"Assert-PrivateDnsRuntimeCustody\n\n",
+               "NO_GUARD\n\n"),
+            (3,"LEGACY_DNS_RUNTIME_RECONCILIATION_REQUIRED",
+               "LEGACY_RUNTIME_IGNORED"),
+            (4,"legacyRuntimeUnreconciled",
+               "legacyRuntimeIgnored"),
+            (5,'"DirectInternetMethod", "PrivilegedState", "DnsRuntime", "state.json"',
+               '"DirectDnsDpiHarness", "state.json"'),
+            (6,r"{commonappdata}\DirectInternetMethod\PrivilegedState\DnsRuntime\ctrld\ctrld.toml",
+               r"{commonappdata}\DirectDnsDpiHarness\ctrld\ctrld.toml"),
+        )
+        for ix,before,after in mutations:
+            with self.subTest(path_index=ix, change=before):
+                altered=fields.copy()
+                altered[ix]=altered[ix].replace(before,after)
+                self.assertNotEqual(altered[ix],fields[ix])
+                with self.assertRaises(AssertionError):
+                    require_r073_dns_runtime(*altered)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
