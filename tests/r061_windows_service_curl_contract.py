@@ -273,6 +273,39 @@ def require_r075_legacy_cleanup_not_user_veto(svc, stop, recovery, status):
     return True
 
 
+
+def require_r076_recovery_ula_ownership_guard(recovery):
+    fn = recovery.index("function Test-UlaRemovalEvidence(")
+    evidence = recovery.index("$ownedTrace=[bool](")
+    gate = recovery.index("if(-not $ownedTrace)", evidence)
+    proof = recovery.index("$canRemoveOwnedUla=Test-UlaRemovalEvidence",gate)
+    deny = recovery.index("if($ownedUla -and -not $canRemoveOwnedUla)",proof)
+    mutation = recovery.index("foreach($r in $ownedRules){",deny)
+    remove = recovery.index("Remove-NetIPAddress", mutation)
+    if not (fn < evidence < gate < proof < deny < mutation < remove):
+        raise AssertionError("R076_ULA_GUARD_ORDER")
+    require = (
+        "if($StateOwned){return $true}",
+        "if($RuleCount -le 0){return $false}",
+        "$CtrldCount -gt 0 -or $WinwsCount -gt 0 -or",
+        "$DriverCount -gt 0 -or $PrivateRuntimeExists)",
+        "if($ownedUla){throw 'RECOVERY_ORPHAN_ULA_OWNER_UNVERIFIED'}",
+        "throw 'RECOVERY_ULA_OWNER_EVIDENCE_INSUFFICIENT'",
+        "if($ownedUla -and $canRemoveOwnedUla){\n Remove-NetIPAddress",
+        "return\n}\n$canRemoveOwnedUla=Test-UlaRemovalEvidence",
+    )
+    for term in require:
+        if term not in recovery:
+            raise AssertionError("R076_ULA_GUARD_MISSING_" + term)
+    if "$ownedTrace=[bool]($stateOwned -or $ownedRules.Count -gt 0" not in recovery:
+        raise AssertionError("R076_MISSING_NON_ULA_INDEPENDENT_TRACE")
+    if "$ownedDrivers.Count -gt 0 -or $runtimeExists)" not in recovery:
+        raise AssertionError("R076_PROVENANCE_DEFINITION_MISSING")
+    if "$ownedUla -or $ownedRules" in recovery:
+        raise AssertionError("R076_ULA_SELF_CORROBORATION")
+    return True
+
+
 class TestSystemCurlProvenance(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -555,6 +588,33 @@ class TestSystemCurlProvenance(unittest.TestCase):
                 self.assertNotEqual(changed[ix],files[ix])
                 with self.assertRaises(AssertionError):
                     require_r075_legacy_cleanup_not_user_veto(*changed)
+
+
+    def test_r076_orphan_ula_requires_independent_provenance(self):
+        recovery=(ROOT / "windows/app/Recovery.ps1").read_text(encoding="utf-8-sig")
+        self.assertTrue(require_r076_recovery_ula_ownership_guard(recovery))
+
+    def test_r076_orphan_ula_source_mutations_rejected(self):
+        recovery=(ROOT / "windows/app/Recovery.ps1").read_text(encoding="utf-8-sig")
+        mutations=(
+            ("if($RuleCount -le 0){return $false}", "if($RuleCount -lt 0){return $false}"),
+            ("if($ownedUla){throw 'RECOVERY_ORPHAN_ULA_OWNER_UNVERIFIED'}",
+             "if($ownedUla){Write-Host 'Not my address'}"),
+            ("if($ownedUla -and -not $canRemoveOwnedUla)",
+             "if($ownedUla -and $canRemoveOwnedUla)"),
+            ("if($ownedUla -and $canRemoveOwnedUla){\n Remove-NetIPAddress",
+             "if($ownedUla){\n Remove-NetIPAddress"),
+            ("$ownedTrace=[bool]($stateOwned -or $ownedRules.Count -gt 0",
+             "$ownedTrace=[bool]($stateOwned -or $ownedUla -or $ownedRules.Count -gt 0"),
+            ("$DriverCount -gt 0 -or $PrivateRuntimeExists)",
+             "$DriverCount -gt 0 -or $false)"),
+        )
+        for before, after in mutations:
+            with self.subTest(term=before):
+                changed=recovery.replace(before,after)
+                self.assertNotEqual(changed,recovery)
+                with self.assertRaises((AssertionError,ValueError)):
+                    require_r076_recovery_ula_ownership_guard(changed)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -36,6 +36,23 @@ function Same-Path([string]$A,[string]$B){
   [string]::Equals($aa,$bb,[StringComparison]::OrdinalIgnoreCase)
  }catch{$false}
 }
+function Test-UlaRemovalEvidence(
+    [bool]$StateOwned,
+    [int]$RuleCount,
+    [int]$CtrldCount,
+    [int]$WinwsCount,
+    [int]$DriverCount,
+    [bool]$PrivateRuntimeExists
+){
+    # A matching ULA address and SkipAsSource bit are NOT proof of ownership.
+    # With no owned state, require an exact owned NRPT rule AND a separate
+    # product-owned process, driver or protected runtime artifact.
+    if($StateOwned){return $true}
+    if($RuleCount -le 0){return $false}
+    return ($CtrldCount -gt 0 -or $WinwsCount -gt 0 -or
+            $DriverCount -gt 0 -or $PrivateRuntimeExists)
+}
+
 function Get-OwnedDrivers{
  @(Get-CimInstance Win32_SystemDriver -ErrorAction SilentlyContinue|Where-Object{$_.Name -match '^WinDivert' -and $_.PathName -and $_.PathName.Contains($Root,[StringComparison]::OrdinalIgnoreCase)})
 }
@@ -138,7 +155,20 @@ if($ulaCandidates.Count -eq 1){
  if([int]$u.PrefixLength -ne 128 -or -not [bool]$u.SkipAsSource){throw 'ULA_OWNERSHIP_MISMATCH'}
  $ownedUla=$true
 }
-$corroborated=($stateOwned -or $ownedRules.Count -gt 0 -or $ownedCtrld.Count -gt 0 -or $ownedWinws.Count -gt 0 -or $ownedDrivers.Count -gt 0 -or $runtimeExists -or $ownedUla)
+$ownedTrace=[bool]($stateOwned -or $ownedRules.Count -gt 0 -or
+    $ownedCtrld.Count -gt 0 -or $ownedWinws.Count -gt 0 -or
+    $ownedDrivers.Count -gt 0 -or $runtimeExists)
+if(-not $ownedTrace){
+    if($ownedUla){throw 'RECOVERY_ORPHAN_ULA_OWNER_UNVERIFIED'}
+    Write-Host 'Recovery PASS_NO_OWNED_RESOURCES. Network state unchanged.'
+    return
+}
+$canRemoveOwnedUla=Test-UlaRemovalEvidence $stateOwned $ownedRules.Count `
+    $ownedCtrld.Count $ownedWinws.Count $ownedDrivers.Count $runtimeExists
+# Fail BEFORE any network/service side effects if an address can be foreign.
+if($ownedUla -and -not $canRemoveOwnedUla){
+    throw 'RECOVERY_ULA_OWNER_EVIDENCE_INSUFFICIENT'
+}
 
 foreach($r in $ownedRules){Remove-DnsClientNrptRule -Name $r.Name -Force -ErrorAction SilentlyContinue}
 Clear-DnsClientCache -ErrorAction SilentlyContinue
@@ -149,7 +179,7 @@ Remove-Item -LiteralPath $CtrldSock -Force -ErrorAction SilentlyContinue
 foreach($d in $ownedDrivers){& sc.exe stop $d.Name|Out-Null;Start-Sleep -Milliseconds 100;& sc.exe delete $d.Name|Out-Null}
 Start-Sleep -Milliseconds 300
 
-if($ownedUla){
+if($ownedUla -and $canRemoveOwnedUla){
  Remove-NetIPAddress -InterfaceIndex $LoopbackIndex -IPAddress $Ula -AddressFamily IPv6 -Confirm:$false -ErrorAction Stop
 }
 Remove-Item -LiteralPath $RuntimeCtrld -Recurse -Force -ErrorAction SilentlyContinue
