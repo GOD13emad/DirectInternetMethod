@@ -159,6 +159,33 @@ def require_r070_private_runtime(source, gui):
     return True
 
 
+
+def require_r071_private_hostlist(script):
+    required=(
+        "$RuntimeOwnerRoot=Join-Path $env:ProgramData 'DirectInternetMethod'",
+        "$PrivateStateDir=Join-Path $RuntimeOwnerRoot 'PrivilegedState'",
+        "$RuntimeHostList=Join-Path $PrivateStateDir 'runtime-hosts.txt'",
+        "function Assert-PrivilegedHostListCustody {",
+        "Get-Acl -LiteralPath $path -ErrorAction Stop",
+        "$acl.GetOwner([Security.Principal.SecurityIdentifier])",
+        "[IO.FileAttributes]::ReparsePoint",
+        "[Security.AccessControl.FileSystemRights]::Write",
+        "PRIVILEGED_HOSTLIST_UNTRUSTED_MUTATION",
+        "Assert-PrivilegedHostListCustody",
+    )
+    for s in required:
+        if s not in script:
+            raise AssertionError("R071_RUNTIME_HOSTLIST_MISSING_"+s)
+    if "$RuntimeHostList=Join-Path $env:ProgramData 'DirectInternetMethod" in script:
+        raise AssertionError("R071_HOSTLIST_IN_UNTRUSTED_PARENT")
+    preflight = "Assert-PrivilegedHostListCustody\nNew-Item -ItemType Directory"
+    if preflight not in script:
+        raise AssertionError("R071_GUARD_MISSING_BEFORE_NETWORK_SIDE_EFFECTS")
+    if script.index(preflight) >= script.index("[IO.File]::WriteAllLines($RuntimeHostList,"):
+        raise AssertionError("R071_GUARD_AFTER_HOSTLIST_WRITE")
+    return True
+
+
 class TestSystemCurlProvenance(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -338,6 +365,31 @@ class TestSystemCurlProvenance(unittest.TestCase):
         with self.assertRaises(AssertionError):
             require_r070_private_runtime(self.src,
                 gui.replace('"PrivilegedState", "action-status.json"', '"action-status.json"'))
+
+
+    def test_r071_hostlist_private_write_contract(self):
+        script=(ROOT / "windows" / "app" / "Start-Direct.ps1").read_text(encoding="utf-8")
+        self.assertTrue(require_r071_private_hostlist(script))
+
+    def test_r071_hostile_hostlist_source_mutations_rejected(self):
+        script=(ROOT / "windows" / "app" / "Start-Direct.ps1").read_text(encoding="utf-8")
+        mutations=(
+            ("$RuntimeHostList=Join-Path $PrivateStateDir 'runtime-hosts.txt'",
+             "$RuntimeHostList=Join-Path $RuntimeOwnerRoot 'runtime-hosts.txt'"),
+            ("Assert-PrivilegedHostListCustody\nNew-Item -ItemType Directory",
+             "New-Item -ItemType Directory"),
+            ("$acl.GetOwner([Security.Principal.SecurityIdentifier])",
+             "$acl.GetGroup([Security.Principal.SecurityIdentifier])"),
+            ("[Security.AccessControl.FileSystemRights]::Write",
+             "[Security.AccessControl.FileSystemRights]::Read"),
+            ("[IO.FileAttributes]::ReparsePoint", "[IO.FileAttributes]::Hidden"),
+        )
+        for before, after in mutations:
+            with self.subTest(mutated=before):
+                changed=script.replace(before,after)
+                self.assertNotEqual(script,changed)
+                with self.assertRaises(AssertionError):
+                    require_r071_private_hostlist(changed)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
