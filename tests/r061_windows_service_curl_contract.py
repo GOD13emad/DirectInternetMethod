@@ -128,6 +128,37 @@ def require_owned_updater_acl_guard(source):
     return True
 
 
+
+def require_r070_private_runtime(source, gui):
+    required = (
+        'static string PrivateStateDir => Path.Combine(RuntimeDir, "PrivilegedState");',
+        'static string LogPath => Path.Combine(PrivateStateDir, "service.log");',
+        'static string ActionStatusPath => Path.Combine(PrivateStateDir, "action-status.json");',
+        'static string UpdatesDir => Path.Combine(PrivateStateDir, "updates");',
+        'static string PendingUpdatePath => Path.Combine(PrivateStateDir, "pending-update.json");',
+        'FileSystemAclExtensions.CreateDirectory(BuildPrivateStateAcl(), PrivateStateDir);',
+        'AssertNoUntrustedAclRights(PrivateStateDir,',
+        'acl.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);',
+        'WellKnownSidType.LocalSystemSid, FileSystemRights.FullControl',
+        'WellKnownSidType.BuiltinAdministratorsSid, FileSystemRights.FullControl',
+        'WellKnownSidType.BuiltinUsersSid, FileSystemRights.ReadAndExecute',
+        'FileSystemRights.Write | FileSystemRights.Delete',
+        'File.Exists(LegacyPendingUpdatePath)',
+    )
+    for fragment in required:
+        if fragment not in source:
+            raise AssertionError("R070_MISSING_" + fragment)
+    if source.count("EnsurePrivateStateDirectory();") < 5:
+        raise AssertionError("R070_PRIVILEGED_IO_UNGUARDED")
+    if 'Directory.CreateDirectory(RuntimeDir);\n            File.AppendAllText(LogPath,' in source:
+        raise AssertionError("R070_INSECURE_LEGACY_LOG")
+    if '"DirectInternetMethod", "PrivilegedState", "action-status.json"' not in gui:
+        raise AssertionError("R070_GUI_STATUS_NOT_MIGRATED")
+    if '"DirectInternetMethod", "action-status.json"' in gui:
+        raise AssertionError("R070_GUI_OLD_STATUS_PATH")
+    return True
+
+
 class TestSystemCurlProvenance(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -277,6 +308,36 @@ class TestSystemCurlProvenance(unittest.TestCase):
                 with self.assertRaises(AssertionError):
                     require_owned_updater_acl_guard(changed)
 
+
+
+    def test_r070_private_runtime_contract(self):
+        gui = (ROOT / "windows" / "gui" / "MainWindow.xaml.cs").read_text(encoding="utf-8")
+        self.assertTrue(require_r070_private_runtime(self.src, gui))
+
+    def test_r070_negative_source_mutations(self):
+        gui = (ROOT / "windows" / "gui" / "MainWindow.xaml.cs").read_text(encoding="utf-8")
+        mutations = (
+            ("FileSystemAclExtensions.CreateDirectory(BuildPrivateStateAcl(), PrivateStateDir);",
+             "Directory.CreateDirectory(PrivateStateDir);"),
+            ("acl.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);",
+             "acl.SetAccessRuleProtection(isProtected: false, preserveInheritance: true);"),
+            ("WellKnownSidType.BuiltinUsersSid, FileSystemRights.ReadAndExecute",
+             "WellKnownSidType.BuiltinUsersSid, FileSystemRights.FullControl"),
+            ('static string ActionStatusPath => Path.Combine(PrivateStateDir, "action-status.json");',
+             'static string ActionStatusPath => Path.Combine(RuntimeDir, "action-status.json");'),
+            ('static string PendingUpdatePath => Path.Combine(PrivateStateDir, "pending-update.json");',
+             'static string PendingUpdatePath => Path.Combine(RuntimeDir, "pending-update.json");'),
+            ("File.Exists(LegacyPendingUpdatePath)", "false"),
+        )
+        for before, after in mutations:
+            with self.subTest(mutated=before):
+                changed = self.src.replace(before, after)
+                self.assertNotEqual(changed, self.src)
+                with self.assertRaises(AssertionError):
+                    require_r070_private_runtime(changed, gui)
+        with self.assertRaises(AssertionError):
+            require_r070_private_runtime(self.src,
+                gui.replace('"PrivilegedState", "action-status.json"', '"action-status.json"'))
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

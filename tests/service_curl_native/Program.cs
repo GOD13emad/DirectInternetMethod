@@ -1,6 +1,8 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -93,6 +95,42 @@ try
         throw new InvalidOperationException("R062_EXACT_DOWNLOAD_DIGEST_MISMATCH");
     if (!File.Exists(Path.Combine(Environment.SystemDirectory, "curl.exe")))
         throw new InvalidOperationException("R062_OS_SYSTEM_CURL_MISSING");
+
+    // Real Windows security descriptor exercised only in isolated runner TEMP.
+    // No production path, owner service, installer, or privilege is modified.
+    var aclMethod = type.GetMethod("BuildPrivateStateAcl",
+        BindingFlags.Static | BindingFlags.NonPublic)
+        ?? throw new InvalidOperationException("R070_PRIVATE_ACL_METHOD_ABSENT");
+    var privateAcl = aclMethod.Invoke(null, null) as DirectorySecurity
+        ?? throw new InvalidOperationException("R070_PRIVATE_ACL_NOT_CREATED");
+    if (!privateAcl.AreAccessRulesProtected)
+        throw new InvalidOperationException("R070_PRIVATE_ACL_INHERITANCE");
+    var userSid = new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null);
+    var systemSid = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+    var adminSid = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+    var rules = privateAcl.GetAccessRules(true, true, typeof(SecurityIdentifier))
+        .Cast<FileSystemAccessRule>().ToArray();
+    if (!rules.Any(x => ((SecurityIdentifier)x.IdentityReference).Equals(userSid) &&
+            (x.FileSystemRights & FileSystemRights.ReadAndExecute) == FileSystemRights.ReadAndExecute &&
+            (x.FileSystemRights & FileSystemRights.Write) == 0) ||
+        !rules.Any(x => ((SecurityIdentifier)x.IdentityReference).Equals(systemSid) &&
+            (x.FileSystemRights & FileSystemRights.FullControl) == FileSystemRights.FullControl) ||
+        !rules.Any(x => ((SecurityIdentifier)x.IdentityReference).Equals(adminSid) &&
+            (x.FileSystemRights & FileSystemRights.FullControl) == FileSystemRights.FullControl))
+        throw new InvalidOperationException("R070_PRIVATE_ACL_RIGHTS_INCORRECT");
+    var testDir = Path.Combine(sandbox, "r070-acl-fixture");
+    Directory.CreateDirectory(testDir);
+    var protectedDir = Path.Combine(testDir, "PrivilegedState");
+    FileSystemAclExtensions.CreateDirectory(privateAcl, protectedDir);
+    var observedAcl = new DirectoryInfo(protectedDir).GetAccessControl(AccessControlSections.Access);
+    if (!observedAcl.AreAccessRulesProtected ||
+        observedAcl.GetAccessRules(true, true, typeof(SecurityIdentifier))
+          .Cast<FileSystemAccessRule>().Any(x =>
+            ((SecurityIdentifier)x.IdentityReference).Equals(userSid) &&
+            x.AccessControlType == AccessControlType.Allow &&
+            (x.FileSystemRights & FileSystemRights.Write) != 0))
+        throw new InvalidOperationException("R070_NATIVE_PRIVATE_DIR_NOT_PRIVATE");
+    Console.WriteLine("R070_NATIVE_TEMP_ACL_PRIVATE_PASS");
 
     Console.WriteLine(JsonSerializer.Serialize(new
     {

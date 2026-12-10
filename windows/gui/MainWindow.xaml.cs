@@ -16,7 +16,7 @@ public partial class MainWindow : Window
 {
     readonly string appDir = AppContext.BaseDirectory;
     readonly string statePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "DirectDnsDpiHarness", "state.json");
-    readonly string actionStatusPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "DirectInternetMethod", "action-status.json");
+    readonly string actionStatusPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "DirectInternetMethod", "PrivilegedState", "action-status.json");
     readonly string bundledPwshPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "DirectInternetMethod", "Privileged", "runtime", "pwsh", "pwsh.exe");
     readonly Brush ok = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#68E8A6"));
     readonly Brush warn = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#FFD166"));
