@@ -155,12 +155,20 @@ internal static class Program
     static string OwnedUpdateInstallerPath => Path.Combine(UpdatesDir, "DirectInternetMethod-update-stage.exe");
     static string NetworkStatePath => Path.Combine(DnsRuntimeDir, "state.json");
 
+    static bool HasLegacyDnsRuntime() =>
+        Directory.Exists(LegacyDnsRuntimeDir) ||
+        File.Exists(LegacyNetworkStatePath) ||
+        Directory.Exists(LegacyCtrldDir);
+
+    static bool LegacyDnsRuntimeBlocksAction(
+        string actionName, bool legacyExists, bool privateStateExists) =>
+        legacyExists &&
+        ((actionName != "stop" && actionName != "recovery") || !privateStateExists);
+
     static void RejectLegacyDnsRuntime()
     {
-        // Preserve old installation evidence; do not auto-import, erase or
-        // write through a historically user-writable runtime.
-        if (Directory.Exists(LegacyDnsRuntimeDir) ||
-            File.Exists(LegacyNetworkStatePath) || Directory.Exists(LegacyCtrldDir))
+        // Start/update must preserve and reject the legacy writable root.
+        if (HasLegacyDnsRuntime())
             throw new InvalidOperationException(
                 "Legacy DirectDnsDpiHarness runtime requires owner reconciliation.");
     }
@@ -635,7 +643,12 @@ internal static class Program
         try
         {
             EnsurePrivateStateDirectory();
-            RejectLegacyDnsRuntime();
+            // The legacy parent must not become a user-controlled veto on
+            // stopping already-owned, private DNS state. Start still blocks.
+            if (LegacyDnsRuntimeBlocksAction(
+                actionName, HasLegacyDnsRuntime(), File.Exists(NetworkStatePath)))
+                throw new InvalidOperationException(
+                    "Legacy DNS runtime is unresolved; verified private state is required for Stop/Recovery.");
             var script = Path.Combine(AppContext.BaseDirectory, scriptName);
             if (!File.Exists(script))
             {

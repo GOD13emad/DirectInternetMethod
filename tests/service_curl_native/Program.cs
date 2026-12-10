@@ -144,6 +144,30 @@ try
                 (x.FileSystemRights & FileSystemRights.Write) != 0))
         throw new InvalidOperationException("R073_DNS_RUNTIME_USER_WRITABLE");
     Console.WriteLine("R073_NATIVE_TEMP_DNS_RUNTIME_ACL_PASS");
+    // Pure native policy test; no user account, service or network state change.
+    var legacyGateMethod = type.GetMethod("LegacyDnsRuntimeBlocksAction",
+        BindingFlags.Static | BindingFlags.NonPublic)
+        ?? throw new InvalidOperationException("R075_LEGACY_GATE_NOT_FOUND");
+    foreach (var (action, legacy, owned, expectedBlocked) in new[]
+    {
+        ("start", true, true, true),
+        ("start", true, false, true),
+        ("update", true, true, true),
+        ("stop", true, true, false),
+        ("recovery", true, true, false),
+        ("stop", true, false, true),
+        ("recovery", true, false, true),
+        ("start", false, false, false),
+        ("stop", false, false, false),
+        ("recovery", false, false, false),
+    })
+    {
+        var observed = (bool)(legacyGateMethod.Invoke(null, new object[] {action, legacy, owned})
+            ?? throw new InvalidOperationException("R075_NULL_GATE_RESULT"));
+        if (observed != expectedBlocked)
+            throw new InvalidOperationException($"R075_GATE_WRONG:{action}:legacy={legacy}:owned={owned}");
+    }
+    Console.WriteLine("R075_NATIVE_RECOVERY_GATE_10_CASES_PASS");
 
     Console.WriteLine(JsonSerializer.Serialize(new
     {

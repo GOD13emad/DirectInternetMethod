@@ -81,10 +81,14 @@ function Assert-PrivateDnsRuntimeCustody {
     }
 }
 
-if(Test-Path -LiteralPath $LegacyRuntime){
+Assert-PrivateDnsRuntimeCustody
+
+# Legacy presence alone must never block cleanup of verified private state.
+# Without a private state file, do not claim legacy ownership or mutate the network.
+if((Test-Path -LiteralPath $LegacyRuntime) -and
+   -not(Test-Path -LiteralPath $StatePath -PathType Leaf)){
     throw 'LEGACY_DNS_RUNTIME_RECONCILIATION_REQUIRED'
 }
-Assert-PrivateDnsRuntimeCustody
 
 function Safe-Contains($Value,[string]$Needle){
  try{$s=[string]$Value;return ($s.Length -gt 0 -and $s.Contains($Needle,[StringComparison]::OrdinalIgnoreCase))}catch{return $false}

@@ -93,6 +93,22 @@ check("r073_dns_runtime_private_custody",
     and r"DirectDnsDpiHarness\state.json" not in iss
     and r"DirectDnsDpiHarness\ctrld\ctrld.toml" not in iss)
 
+check("r075_legacy_root_cannot_veto_verified_private_stop_recovery",
+    all(x in svc for x in (
+        'static bool LegacyDnsRuntimeBlocksAction(',
+        '(actionName != "stop" && actionName != "recovery") || !privateStateExists',
+        'actionName, HasLegacyDnsRuntime(), File.Exists(NetworkStatePath)))'))
+    and all(
+        "Assert-PrivateDnsRuntimeCustody\n\n" in script
+        and "if((Test-Path -LiteralPath $LegacyRuntime) -and" in script
+        and "-not(Test-Path -LiteralPath $StatePath -PathType Leaf))" in script
+        for script in (stop,recovery))
+    and "$privateStateFilePresent=Test-Path -LiteralPath $StatePath -PathType Leaf" in status
+    and "$legacyOnlyHold=[bool]($legacyRuntimeUnreconciled -and (-not $privateStateFilePresent))" in status
+    and "$mode=if($legacyOnlyHold){'BLOCKED'}elseif($legacyRuntimeUnreconciled){'DEGRADED'}" in status
+    and 'StopButton.IsEnabled = mode is "ACTIVE" or "CONFLICT" or "DEGRADED"' in gui
+    and 'RecoveryButton.IsEnabled = mode is "DEGRADED" or "CONFLICT"' in gui)
+
 check("custom_site_hostlist", all(x in start for x in ("$CustomHosts=Join-Path $UserConfigDir 'custom-hosts.txt'","$PrivateStateDir=Join-Path $RuntimeOwnerRoot 'PrivilegedState'", "$RuntimeHostList=Join-Path $PrivateStateDir 'runtime-hosts.txt'", "function Assert-PrivilegedHostListCustody {", "Get-Acl -LiteralPath $path -ErrorAction Stop", "Assert-PrivilegedHostListCustody","USER_CONFIG_INVALID","WriteAllLines($RuntimeHostList")) and all(x in gui for x in ("CustomSites_Click","NormalizeCustomSite","customHostsPath","Maximum 256 entries")) and 'Content="Custom Sites"' in xaml and 'DirectInternetMethod\\UserConfig' in iss and 'users-modify' in iss)
 check("strategy_profiles", all(x in start for x in ("$StrategyFile=Join-Path $UserConfigDir 'strategy.txt'","balanced","compatibility","strong","fakedsplit","hostfakesplit","sniext+1","STRATEGY_INVALID")) and all(x in gui for x in ("Strategy_Click","strategyPath","Compatibility","Strong")) and 'Content="Strategy"' in xaml)
 check("all_sites_scope_optional_default_targeted", all(x in start for x in ("$ScopeFile=Join-Path $UserConfigDir 'scope.txt'","$scope='targeted'","all-sites","SCOPE_INVALID","Add-ScopeHost")) and all(x in gui for x in ("scopePath","Apply DPI strategy to all web sites (experimental)","all-sites","targeted")))

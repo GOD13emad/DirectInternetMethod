@@ -233,6 +233,46 @@ def require_r073_dns_runtime(svc, start, stop, recovery, status, gui, installer)
     return True
 
 
+
+def require_r075_legacy_cleanup_not_user_veto(svc, stop, recovery, status):
+    for fragment in (
+        'static bool LegacyDnsRuntimeBlocksAction(',
+        '(actionName != "stop" && actionName != "recovery") || !privateStateExists',
+        'actionName, HasLegacyDnsRuntime(), File.Exists(NetworkStatePath)))',
+        'if (HasLegacyDnsRuntime())',
+        'RejectLegacyDnsRuntime();',
+    ):
+        if fragment not in svc:
+            raise AssertionError("R075_SERVICE_MISSING_" + fragment)
+    start_updater = svc.index("    static async Task RunUpdateAsync()")
+    run_action = svc.index("    static async Task RunActionAsync(", start_updater)
+    if "RejectLegacyDnsRuntime();" not in svc[start_updater:run_action]:
+        raise AssertionError("R075_UPDATE_LEGACY_HOLD_MISSING")
+    for name, script in (("STOP",stop),("RECOVERY",recovery)):
+        for fragment in (
+            "Assert-PrivateDnsRuntimeCustody\n\n",
+            "if((Test-Path -LiteralPath $LegacyRuntime) -and",
+            "-not(Test-Path -LiteralPath $StatePath -PathType Leaf))",
+            "LEGACY_DNS_RUNTIME_RECONCILIATION_REQUIRED",
+        ):
+            if fragment not in script:
+                raise AssertionError("R075_" + name + "_MISSING_" + fragment)
+        if script.index("Assert-PrivateDnsRuntimeCustody\n\n") >= script.index(
+                "if((Test-Path -LiteralPath $LegacyRuntime) -and"):
+            raise AssertionError("R075_" + name + "_GUARD_ORDER")
+        if "if(Test-Path -LiteralPath $LegacyRuntime){\n    throw" in script:
+            raise AssertionError("R075_" + name + "_UNCONDITIONAL_LEGACY_VETO")
+    for fragment in (
+        "$privateStateFilePresent=Test-Path -LiteralPath $StatePath -PathType Leaf",
+        "$legacyOnlyHold=[bool]($legacyRuntimeUnreconciled -and (-not $privateStateFilePresent))",
+        "$mode=if($legacyOnlyHold){'BLOCKED'}elseif($legacyRuntimeUnreconciled){'DEGRADED'}",
+        "privateStateFilePresent=$privateStateFilePresent",
+    ):
+        if fragment not in status:
+            raise AssertionError("R075_STATUS_MISSING_" + fragment)
+    return True
+
+
 class TestSystemCurlProvenance(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -482,6 +522,39 @@ class TestSystemCurlProvenance(unittest.TestCase):
                 self.assertNotEqual(altered[ix],fields[ix])
                 with self.assertRaises(AssertionError):
                     require_r073_dns_runtime(*altered)
+
+
+    def test_r075_legacy_directory_does_not_veto_private_recovery(self):
+        def read(path):
+            return (ROOT / path).read_text(encoding="utf-8-sig")
+        self.assertTrue(require_r075_legacy_cleanup_not_user_veto(
+            self.src, read("windows/app/Stop-Direct.ps1"),
+            read("windows/app/Recovery.ps1"), read("windows/app/Status.ps1")))
+
+    def test_r075_negative_cleanup_migrations(self):
+        def read(path):
+            return (ROOT / path).read_text(encoding="utf-8-sig")
+        files=[self.src,read("windows/app/Stop-Direct.ps1"),
+            read("windows/app/Recovery.ps1"),read("windows/app/Status.ps1")]
+        mutations=(
+            (0,'(actionName != "stop" && actionName != "recovery") || !privateStateExists',
+               '(actionName != "start" && actionName != "update") || !privateStateExists'),
+            (0,'actionName, HasLegacyDnsRuntime(), File.Exists(NetworkStatePath)))',
+               'actionName, HasLegacyDnsRuntime(), false))'),
+            (1,'-not(Test-Path -LiteralPath $StatePath -PathType Leaf))',
+               '$true)'),
+            (2,'-not(Test-Path -LiteralPath $StatePath -PathType Leaf))',
+               '$true)'),
+            (3,"$mode=if($legacyOnlyHold){'BLOCKED'}elseif($legacyRuntimeUnreconciled){'DEGRADED'}",
+               "$mode=if($legacyRuntimeUnreconciled){'BLOCKED'}elseif($legacyOnlyHold){'DEGRADED'}"),
+        )
+        for ix,before,after in mutations:
+            with self.subTest(path_index=ix,source_fragment=before):
+                changed=files.copy()
+                changed[ix]=changed[ix].replace(before,after)
+                self.assertNotEqual(changed[ix],files[ix])
+                with self.assertRaises(AssertionError):
+                    require_r075_legacy_cleanup_not_user_veto(*changed)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
