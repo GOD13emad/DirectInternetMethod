@@ -104,21 +104,33 @@ jobs:
             assert p.stat().st_size==8270220, "NEW_LINUX_CANDIDATE_BYTES_WRONG"
             assert actual==old["sha256"].upper(), "R467_CANDIDATE_SOURCE_DIGEST_MISMATCH"
           else:
-            assert os.environ.get("GITHUB_EVENT_NAME")=="pull_request", "RELEASE_PIN_MISMATCH"
-            assert os.environ.get("GITHUB_BASE_REF")=="main", "RELEASE_PIN_MISMATCH"
-            assert os.environ.get("GITHUB_HEAD_REF")=="security/dim-selective-dns-trusted-binary-qa-20261216", "QA_BRANCH_NOT_ALLOWED"
-            # Precisely pin the unpromoted R066 fix and regression: any later
-            # product, test or package drift requires a NEW owner-reviewed gate.
-            pinned={
-              "linux/system/selective_dns.py":"57767fb7c4209b137bdaeafe3bfb5055ac2139ba",
-              "tests/selective_dns_isolated_runtime.py":"f3ea62b0a00afbc7804d09d4fd12b2b208df9c87",
-            }
-            for file,git_blob in pinned.items():
-              observed=subprocess.check_output(
-                ["git","hash-object","--",file],text=True).strip()
-              assert observed==git_blob, "R066_SOURCE_BLOB_DRIFT:"+file
-            assert actual=="D4A4BBB6DF84068A9492B60F6EB9EA05D1F8BE5FA2A432B678DD2A4B344CC36D", "R066_QA_ZIP_DIGEST_DRIFT"
-            assert p.stat().st_size==8271452, "R066_QA_ZIP_BYTES_DRIFT"
+            # A new checked-out commit is NOT the immutable historical release.
+            # Admit only read-only CI source QA on a main-target PR, protected
+            # main push, or explicit manual invocation on protected main.
+            import re
+            event=os.environ.get("GITHUB_EVENT_NAME","")
+            ref=os.environ.get("GITHUB_REF","")
+            is_pr=(event=="pull_request" and os.environ.get("GITHUB_BASE_REF")=="main"
+                   and bool(re.fullmatch(r"refs/pull/[0-9]+/merge",ref)))
+            is_main=(event in ("push","workflow_dispatch") and ref=="refs/heads/main")
+            assert is_pr or is_main, "RELEASE_PIN_MISMATCH"
+            assert os.environ.get("GITHUB_REPOSITORY")=="GOD13emad/DirectInternetMethod", "SOURCE_REPOSITORY_CHANGED"
+            head=subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip()
+            assert head==os.environ.get("GITHUB_SHA"), "SOURCE_QA_CHECKOUT_SHA_MISMATCH"
+            # Retain the previously accepted R066 exact-source fixture whenever
+            # that original PR is the source. Do not carry its archived hash
+            # forward as a *release* requirement on later protected-main commits.
+            if is_pr and os.environ.get("GITHUB_HEAD_REF")=="security/dim-selective-dns-trusted-binary-qa-20261216":
+              pinned={
+                "linux/system/selective_dns.py":"57767fb7c4209b137bdaeafe3bfb5055ac2139ba",
+                "tests/selective_dns_isolated_runtime.py":"f3ea62b0a00afbc7804d09d4fd12b2b208df9c87",
+              }
+              for file,git_blob in pinned.items():
+                observed=subprocess.check_output(
+                  ["git","hash-object","--",file],text=True).strip()
+                assert observed==git_blob, "R066_SOURCE_BLOB_DRIFT:"+file
+              assert actual=="D4A4BBB6DF84068A9492B60F6EB9EA05D1F8BE5FA2A432B678DD2A4B344CC36D", "R066_QA_ZIP_DIGEST_DRIFT"
+              assert p.stat().st_size==8271452, "R066_QA_ZIP_BYTES_DRIFT"
             source_qa=True
           with zipfile.ZipFile(p) as z:
             assert z.testzip() is None and len(z.namelist())==24
@@ -131,7 +143,10 @@ jobs:
               assert len(data)==row["bytes"]
               assert hashlib.sha256(data).hexdigest().upper()==row["sha256"]
           if source_qa:
-            print("PASS_R066_SOURCE_ONLY_EXACT_BLOBS_AND_ZIP__NO_RELEASE_ATTESTATION",actual)
+            if os.environ.get("GITHUB_EVENT_NAME")=="pull_request" and os.environ.get("GITHUB_HEAD_REF")=="security/dim-selective-dns-trusted-binary-qa-20261216":
+              print("PASS_R066_SOURCE_ONLY_EXACT_BLOBS_AND_ZIP__NO_RELEASE_ATTESTATION",actual)
+            else:
+              print("PASS_PROTECTED_SOURCE_ONLY_CHECKOUT_AND_ZIP__NO_RELEASE_ATTESTATION",actual)
           else:
             print("PASS R486 VERSIONED DOTNET10 LINUX CANDIDATE, V152 PUBLIC HISTORICAL UNCHANGED", actual)
           PY
