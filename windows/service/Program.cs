@@ -69,6 +69,35 @@ internal static class Program
     private static extern uint GetSystemDirectoryW(
         [Out] StringBuilder buffer, uint size);
 
+    // Win32 FOLDERID_ProgramData: never use a service process environment
+    // fallback to select paths holding a privileged updater executable.
+    [DllImport("shell32.dll", ExactSpelling = true, EntryPoint = "SHGetKnownFolderPath")]
+    private static extern int SHGetKnownFolderPath(
+        ref Guid folderId, uint flags, IntPtr token, out IntPtr allocatedPath);
+
+    private static string GetMachineProgramDataDirectory()
+    {
+        var programDataId = new Guid("62AB5D82-FDC1-4DC3-A9DD-070D1D495D97");
+        IntPtr allocation = IntPtr.Zero;
+        try
+        {
+            Marshal.ThrowExceptionForHR(
+                SHGetKnownFolderPath(ref programDataId, 0, IntPtr.Zero, out allocation));
+            var path = Marshal.PtrToStringUni(allocation);
+            if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path))
+                throw new InvalidOperationException("The Windows ProgramData folder is unavailable.");
+            return Path.GetFullPath(path);
+        }
+        finally
+        {
+            // SHGetKnownFolderPath returns CoTaskMem-owned Unicode storage.
+            if (allocation != IntPtr.Zero) Marshal.FreeCoTaskMem(allocation);
+        }
+    }
+
+    static readonly Lazy<string> MachineProgramData =
+        new(GetMachineProgramDataDirectory);
+
     static int Main(string[] args)
     {
         if (args.Length == 1 && args[0].Equals("--console-selftest", StringComparison.OrdinalIgnoreCase))
@@ -130,8 +159,7 @@ internal static class Program
     }
 
     static string RuntimeDir => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-        "DirectInternetMethod");
+        MachineProgramData.Value, "DirectInternetMethod");
 
     static string LogPath => Path.Combine(RuntimeDir, "service.log");
     static string ActionStatusPath => Path.Combine(RuntimeDir, "action-status.json");
@@ -145,8 +173,7 @@ internal static class Program
     // Only one owned staging installer may exist for an active update.
     static string OwnedUpdateInstallerPath => Path.Combine(UpdatesDir, "DirectInternetMethod-update-stage.exe");
     static string NetworkStatePath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-        "DirectDnsDpiHarness", "state.json");
+        MachineProgramData.Value, "DirectDnsDpiHarness", "state.json");
 
     static readonly HttpClient UpdateHttp = CreateUpdateHttp();
 
@@ -369,6 +396,19 @@ internal static class Program
                 throw new CryptographicException("Downloaded installer failed SHA-256 verification.");
             }
             File.Move(partPath, finalPath); // Never overwrite a pending/foreign installer.
+
+            // Port the existing PR62 owner-pinned stage protection. A digest
+            // of .part does not prove that finalPath is still the same file.
+            // Refuse reparse redirects and hold the verified file open without
+            // allowing write/delete sharing until the child process is started.
+            if ((File.GetAttributes(finalPath) & FileAttributes.ReparsePoint) != 0 ||
+                (File.GetAttributes(UpdatesDir) & FileAttributes.ReparsePoint) != 0)
+                throw new CryptographicException("Updater stage or folder is redirected.");
+            using var pinnedInstaller = new FileStream(
+                finalPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            var pinnedSha = Convert.ToHexString(SHA256.HashData(pinnedInstaller));
+            if (!pinnedSha.Equals(actual, StringComparison.OrdinalIgnoreCase))
+                throw new CryptographicException("Updater stage bytes changed before launch.");
 
             var installDir = GetRegisteredInstallDirectory();
 
