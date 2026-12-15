@@ -86,9 +86,31 @@ def sha_file(p):
   for b in iter(lambda:f.read(1048576),b""):h.update(b)
  return h.hexdigest().upper()
 def command(*args,timeout=180):
- p=subprocess.run(args,text=True,capture_output=True,timeout=timeout)
- must(p.returncode==0,"COMMAND_"+str(args[0])+":"+p.stderr[-130:])
- return p.stdout.strip()
+ # Run ONLY known GitHub release-verification commands: never caller-selected executables.
+ # An argument vector alone does not stop subprocess from executing an arbitrary
+ # program if its first element comes from a local source.
+ valid_api=(len(args)==3 and args[:2]==("gh","api") and isinstance(args[2],str)
+            and bool(re.fullmatch(r"repos/"+re.escape(REPO)+r"/[A-Za-z0-9_./?=&-]+",args[2])))
+ valid_dir=(len(args)==10 and isinstance(args[9],str) and pathlib.Path(args[9]).is_absolute())
+ if args==("git","rev-parse","HEAD"):
+  proc=subprocess.run(["git","rev-parse","HEAD"],capture_output=True,text=True,timeout=timeout)
+ elif valid_api:
+  proc=subprocess.run(["gh","api",args[2]],capture_output=True,text=True,timeout=timeout)
+ elif (valid_dir and args[:3]==("gh","release","download")
+       and args[3:7]==(TAG,"--repo",REPO,"--pattern")
+       and args[7] in set(EXPECTED)|{PROOF} and args[8]=="--dir"):
+  proc=subprocess.run(["gh","release","download",TAG,"--repo",REPO,
+                       "--pattern",args[7],"--dir",args[9]],capture_output=True,text=True,timeout=timeout)
+ elif (valid_dir and args[:3]==("gh","run","download")
+       and args[4:7]==("--repo",REPO,"--name") and args[8]=="--dir"
+       and any(str(v["runId"])==args[3] and v["artifactName"]==args[7]
+               for v in RUNS.values())):
+  proc=subprocess.run(["gh","run","download",args[3],"--repo",REPO,
+                       "--name",args[7],"--dir",args[9]],capture_output=True,text=True,timeout=timeout)
+ else:
+  raise RuntimeError("UNSUPPORTED_PUBLIC_RELEASE_VERIFY_COMMAND")
+ must(proc.returncode==0,"PUBLIC_VERIFY_COMMAND_FAILED:"+proc.stderr[-200:])
+ return proc.stdout.strip()
 def api(endpoint):
  return json.loads(command("gh","api",endpoint,timeout=35))
 def acceptance_gate(meta):
@@ -142,7 +164,37 @@ def sums_gate(raw):
  must(len(lines)==2,"SUMS_EXACT_TWO_ROWS")
  for file in (WIN,LINUX):
   must(EXPECTED[file][0]+"  "+file in lines,"SUMS_ASSET_MISSING_"+file)
+def public_command_allowlist_fixtures():
+ from unittest.mock import patch
+ with patch.object(subprocess,"run",return_value=subprocess.CompletedProcess([],0,"MOCK_ACCEPTED","")) as mocked:
+  assert command("git","rev-parse","HEAD")=="MOCK_ACCEPTED"
+  assert command("gh","api","repos/"+REPO+"/releases/latest")=="MOCK_ACCEPTED"
+  assert command("gh","release","download",TAG,"--repo",REPO,
+                "--pattern",PROOF,"--dir",str(pathlib.Path(tempfile.gettempdir())/"dim-release-guard"))=="MOCK_ACCEPTED"
+  receipt=next(iter(RUNS.values()))
+  assert command("gh","run","download",str(receipt["runId"]),"--repo",REPO,
+                "--name",receipt["artifactName"],"--dir",str(pathlib.Path(tempfile.gettempdir())/"dim-report-guard"))=="MOCK_ACCEPTED"
+  must(mocked.call_count==4,"PUBLIC_VERIFY_VALID_INVOCATIONS_BROKEN")
+  for bad in (
+   ("sh","-c","echo MOCKED_NOT_EXECUTED"),
+   ("git","-c","core.hooksPath=/tmp/evil","status"),
+   ("gh","api","--hostname=untrusted"),
+   ("gh","api","repos/other/repo/releases/latest"),
+   ("gh","release","upload",TAG),
+   ("gh","release","download",TAG,"--repo",REPO,"--pattern",
+      "../unexpected","--dir",str(pathlib.Path(tempfile.gettempdir())/"dim-release-guard")),
+   ("gh","run","download","0","--repo",REPO,"--name",
+      receipt["artifactName"],"--dir",str(pathlib.Path(tempfile.gettempdir())/"dim-report-guard")),
+  ):
+   try:command(*bad)
+   except RuntimeError as exc:
+    must("UNSUPPORTED_PUBLIC_RELEASE_VERIFY_COMMAND" in str(exc),
+         "PUBLIC_VERIFY_UNEXPECTED_REJECTION_REASON")
+   else:raise RuntimeError("PUBLIC_VERIFY_UNTRUSTED_COMMAND_ADMITTED")
+  must(mocked.call_count==4,"PUBLIC_VERIFY_REJECTED_COMMAND_SPAWNED")
+
 def fixtures():
+ public_command_allowlist_fixtures()
  meta={"schema":1,"status":"PASS_EXACT_NATIVE_FOUR_HOSTED_V154",
        "version":VERSION,"tag":TAG,"productCommit":PRODUCT,"tagCommit":"a"*40,
        "windowsSha256":EXPECTED[WIN][0],"linuxSha256":EXPECTED[LINUX][0],
