@@ -3,6 +3,7 @@ using System.IO;
 using System.Reflection;
 using System.Net.Http;
 using System.Security.Cryptography;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -12,12 +13,44 @@ using System.Windows.Media;
 
 namespace DirectInternetMethod;
 
+// The machine Program Files root comes from the Windows Shell known-folder API,
+// not caller-controlled process environment or PATH. This follows the proven
+// first-party FreeNetHub standalone shell native resolver pattern.
+internal static class MachineKnownFolders
+{
+    [DllImport("shell32.dll", ExactSpelling = true)]
+    private static extern int SHGetKnownFolderPath(
+        ref Guid folderId, uint flags, IntPtr token, out IntPtr folderPath);
+
+    internal static string ProgramFiles()
+    {
+        var folderId = new Guid("905e63b6-c1bf-494e-b29c-65b732d3d21a");
+        IntPtr native = IntPtr.Zero;
+        var result = SHGetKnownFolderPath(ref folderId, 0, IntPtr.Zero, out native);
+        try
+        {
+            if (result < 0) Marshal.ThrowExceptionForHR(result);
+            var path = Marshal.PtrToStringUni(native);
+            if (string.IsNullOrWhiteSpace(path) || path.Length < 3 ||
+                !char.IsLetter(path[0]) || path[1] != ':' ||
+                (path[2] != '\\' && path[2] != '/') ||
+                path.IndexOfAny(new[] { '"', '%', '\r', '\n' }) >= 0)
+                throw new InvalidOperationException("Machine Program Files known folder is invalid.");
+            return Path.GetFullPath(path);
+        }
+        finally
+        {
+            if (native != IntPtr.Zero) Marshal.FreeCoTaskMem(native);
+        }
+    }
+}
+
 public partial class MainWindow : Window
 {
     readonly string appDir = AppContext.BaseDirectory;
     readonly string statePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "DirectDnsDpiHarness", "state.json");
     readonly string actionStatusPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "DirectInternetMethod", "action-status.json");
-    readonly string bundledPwshPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "DirectInternetMethod", "Privileged", "runtime", "pwsh", "pwsh.exe");
+    readonly string bundledPwshPath = Path.Combine(MachineKnownFolders.ProgramFiles(), "DirectInternetMethod", "Privileged", "runtime", "pwsh", "pwsh.exe");
     readonly Brush ok = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#68E8A6"));
     readonly Brush warn = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#FFD166"));
     readonly Brush bad = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#FF7A85"));
@@ -168,12 +201,11 @@ public partial class MainWindow : Window
         throw new InvalidOperationException("Adult catalog sync failed from all official upstream endpoints.", lastError);
     }
 
-    async Task<string> RunPwshCaptureAsync(string script, string args = "")
+    async Task<string> RunStatusCaptureAsync()
     {
         if (!File.Exists(bundledPwshPath))
             throw new FileNotFoundException("Bundled PowerShell runtime is missing.", bundledPwshPath);
-        var psi = new ProcessStartInfo(bundledPwshPath,
-            $"-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{Path.Combine(appDir, script)}\" {args}")
+        var psi = new ProcessStartInfo(bundledPwshPath)
         {
             UseShellExecute = false,
             RedirectStandardOutput = true,
@@ -182,6 +214,11 @@ public partial class MainWindow : Window
             WindowStyle = ProcessWindowStyle.Hidden,
             WorkingDirectory = appDir
         };
+        // This GUI needs exactly one bundled status script and one fixed switch.
+        // ArgumentList handles quoting; no variable executable/PowerShell source.
+        foreach (var arg in new[] { "-NoLogo", "-NoProfile", "-NonInteractive",
+            "-ExecutionPolicy", "Bypass", "-File", Path.Combine(appDir, "Status.ps1"), "-Json" })
+            psi.ArgumentList.Add(arg);
         using var p = Process.Start(psi) ?? throw new InvalidOperationException("Unable to start PowerShell 7.");
         var output = await p.StandardOutput.ReadToEndAsync();
         var error = await p.StandardError.ReadToEndAsync();
@@ -265,7 +302,7 @@ public partial class MainWindow : Window
         try
         {
             HealthText.Text = "Checking…";
-            var raw = await RunPwshCaptureAsync("Status.ps1", "-Json");
+            var raw = await RunStatusCaptureAsync();
             using var d = JsonDocument.Parse(raw);
             var r = d.RootElement;
             var mode = r.TryGetProperty("mode", out var me) ? me.GetString() ?? "UNKNOWN" : "UNKNOWN";
