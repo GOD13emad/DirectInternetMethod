@@ -100,6 +100,29 @@ check("ui_update_advisory_release_digest", "InstallerDigest" in updater and "dig
 
 check("service_custom_controls", all(x in svc for x in ("CTRL_START = 128","CTRL_STOP = 129","CTRL_RECOVERY = 130","CTRL_UPDATE = 131")) and "case CTRL_UPDATE:" in svc and "_ = Task.Run(RunUpdateAsync)" in svc)
 check("service_direct_update_security", all(x in svc for x in ("LatestReleaseApi","SHA256SUMS.txt","ApiSha256","SHA256.HashDataAsync","CryptographicException","GetLatestUpdateAsync","ParseExpectedSha256")) and "expected.Equals(package.ApiSha256" in svc and "actual.Equals(expected" in svc)
+# Privileged updater source: Windows-owned ProgramData, never process-env fallback.
+check("service_system_knownfolder_programdata",
+    'new Guid("62AB5D82-FDC1-4DC3-A9DD-070D1D495D97")' in svc
+    and 'SHGetKnownFolderPath(ref programDataId, 0, IntPtr.Zero, out allocation)' in svc
+    and 'Marshal.FreeCoTaskMem(allocation)' in svc
+    and 'MachineProgramData.Value, "DirectInternetMethod"' in svc
+    and 'MachineProgramData.Value, "DirectDnsDpiHarness", "state.json"' in svc
+    and 'Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData)' not in svc)
+def pinned_update_before_launch(source):
+    old=source.find('File.Move(partPath, finalPath);')
+    hold=source.find('FileShare.Read);')
+    rehash=source.find('SHA256.HashData(pinnedInstaller)')
+    launch=source.find('var installer = Process.Start(psi);')
+    return (0<=old<hold<rehash<launch
+       and 'FileAttributes.ReparsePoint' in source
+       and 'pinnedSha.Equals(actual, StringComparison.OrdinalIgnoreCase)' in source)
+check("service_updater_reverify_pinned_file_before_privileged_process",
+      pinned_update_before_launch(svc))
+check("service_updater_source_negative_mutation_rejected",
+      not pinned_update_before_launch(svc.replace('FileShare.Read);','FileShare.ReadWrite);'))
+      and not pinned_update_before_launch(svc.replace('SHA256.HashData(pinnedInstaller)','SHA256.HashData(Stream.Null)'))
+      and not pinned_update_before_launch(svc.replace('var installer = Process.Start(psi);','// installer disabled')))
+
 check("service_direct_update_atomic_download", '".part"' in svc and "DownloadWithSystemCurlAsync" in svc and '"-L", "--fail", "--silent", "--show-error"' in svc and '"--max-time", "210"' in svc and "File.Move(partPath, finalPath);" in svc and "OwnedUpdateInstallerPath" in svc and "Prior update still needs verification" in svc and "update-incomplete-preserved" in svc)
 check("service_direct_update_silent_installer", all(x in svc for x in ('"/VERYSILENT"','"/SUPPRESSMSGBOXES"','"/NORESTART"','"/NORESTARTAPPLICATIONS"','"/CLOSEAPPLICATIONS"','"/SP-"')) and "UseShellExecute = false" in svc and 'Verb = "runas"' not in svc)
 check("service_direct_update_requires_clean_off", "NetworkStatePath" in svc and "Direct Method must be OFF before update." in svc)
