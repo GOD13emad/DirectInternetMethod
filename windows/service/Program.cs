@@ -64,6 +64,11 @@ internal static class Program
     [DllImport("advapi32.dll", SetLastError = true)]
     static extern bool SetServiceStatus(IntPtr serviceStatusHandle, ref SERVICE_STATUS status);
 
+    [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode,
+        EntryPoint = "GetSystemDirectoryW", SetLastError = true)]
+    private static extern uint GetSystemDirectoryW(
+        [Out] StringBuilder buffer, uint size);
+
     static int Main(string[] args)
     {
         if (args.Length == 1 && args[0].Equals("--console-selftest", StringComparison.OrdinalIgnoreCase))
@@ -257,9 +262,28 @@ internal static class Program
         return full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
     }
 
+    // Read the machine System32 folder directly through the Windows kernel API.
+    // Do not resolve a privileged service executable from process environment/PATH.
+    private static string GetSystemCurlPath()
+    {
+        var buffer = new StringBuilder(32768);
+        var length = GetSystemDirectoryW(buffer, (uint)buffer.Capacity);
+        if (length == 0 || length >= buffer.Capacity)
+            throw new InvalidOperationException("Windows system directory could not be resolved.");
+
+        var root = buffer.ToString();
+        if (root.Length < 3 || !char.IsLetter(root[0]) || root[1] != ':' ||
+            (root[2] != '\\' && root[2] != '/') ||
+            root.IndexOfAny(new[] { '"', '%', '\r', '\n' }) >= 0 ||
+            !Path.IsPathFullyQualified(root))
+            throw new InvalidOperationException("Windows system directory is not a trusted local path.");
+
+        return Path.Combine(Path.GetFullPath(root), "curl.exe");
+    }
+
     static async Task DownloadWithSystemCurlAsync(string url, string destination, CancellationToken ct)
     {
-        var curl = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "curl.exe");
+        var curl = GetSystemCurlPath();
         if (!File.Exists(curl))
             throw new FileNotFoundException("Windows curl.exe is unavailable.", curl);
 
