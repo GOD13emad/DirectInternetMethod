@@ -15,8 +15,8 @@ namespace DirectInternetMethod;
 public partial class MainWindow : Window
 {
     readonly string appDir = AppContext.BaseDirectory;
-    readonly string statePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "DirectDnsDpiHarness", "state.json");
-    readonly string actionStatusPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "DirectInternetMethod", "action-status.json");
+    readonly string statePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "DirectInternetMethod", "PrivilegedState", "DnsRuntime", "state.json");
+    readonly string actionStatusPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "DirectInternetMethod", "PrivilegedState", "action-status.json");
     readonly string bundledPwshPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "DirectInternetMethod", "Privileged", "runtime", "pwsh", "pwsh.exe");
     readonly Brush ok = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#68E8A6"));
     readonly Brush warn = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#FFD166"));
@@ -168,12 +168,13 @@ public partial class MainWindow : Window
         throw new InvalidOperationException("Adult catalog sync failed from all official upstream endpoints.", lastError);
     }
 
-    async Task<string> RunPwshCaptureAsync(string script, string args = "")
+    async Task<string> RunPwshCaptureAsync()
     {
         if (!File.Exists(bundledPwshPath))
             throw new FileNotFoundException("Bundled PowerShell runtime is missing.", bundledPwshPath);
-        var psi = new ProcessStartInfo(bundledPwshPath,
-            $"-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{Path.Combine(appDir, script)}\" {args}")
+        // This helper serves the fixed, bundled status command only. Pass each
+        // PowerShell option as one argument; never parse a caller-built command line.
+        var psi = new ProcessStartInfo(bundledPwshPath)
         {
             UseShellExecute = false,
             RedirectStandardOutput = true,
@@ -182,10 +183,21 @@ public partial class MainWindow : Window
             WindowStyle = ProcessWindowStyle.Hidden,
             WorkingDirectory = appDir
         };
+        foreach (var argument in new[]
+        {
+            "-NoLogo", "-NoProfile", "-NonInteractive",
+            "-ExecutionPolicy", "Bypass", "-File",
+            Path.Combine(appDir, "Status.ps1"), "-Json"
+        })
+            psi.ArgumentList.Add(argument);
         using var p = Process.Start(psi) ?? throw new InvalidOperationException("Unable to start PowerShell 7.");
-        var output = await p.StandardOutput.ReadToEndAsync();
-        var error = await p.StandardError.ReadToEndAsync();
+        // Drain both redirected pipes before waiting: a full stderr pipe can
+        // otherwise block the child while stdout is awaited to EOF.
+        var outputTask = p.StandardOutput.ReadToEndAsync();
+        var errorTask = p.StandardError.ReadToEndAsync();
         await p.WaitForExitAsync();
+        var output = await outputTask;
+        var error = await errorTask;
         if (p.ExitCode != 0) throw new InvalidOperationException(string.IsNullOrWhiteSpace(error) ? $"Status backend exited {p.ExitCode}." : error.Trim());
         return output;
     }
@@ -211,18 +223,15 @@ public partial class MainWindow : Window
         var sw = Stopwatch.StartNew();
         try
         {
-            var psi = new ProcessStartInfo("curl.exe",
-                $"-4 --interface {localIp} --noproxy * -A \"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/140 Safari/537.36\" -sS -o NUL -w \"%{{http_code}}|%{{remote_ip}}|%{{time_total}}\" --connect-timeout 5 --max-time 8 \"{url}\"")
-            {
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                CreateNoWindow = true,
-                WindowStyle = ProcessWindowStyle.Hidden
-            };
+            var psi = ProbeProcessBuilder.Create(url, localIp);
             using var p = Process.Start(psi)!;
-            var stdout = await p.StandardOutput.ReadToEndAsync();
+            // Drain both redirected pipes before waiting: curl may emit enough
+            // diagnostics on stderr to block if the pipe is not consumed.
+            var stdoutTask = p.StandardOutput.ReadToEndAsync();
+            var stderrTask = p.StandardError.ReadToEndAsync();
             await p.WaitForExitAsync();
+            var stdout = await stdoutTask;
+            await stderrTask;
             sw.Stop();
             var parts = stdout.Trim().Split('|');
             var code = parts.Length > 0 ? parts[0] : "";
@@ -265,7 +274,7 @@ public partial class MainWindow : Window
         try
         {
             HealthText.Text = "Checking…";
-            var raw = await RunPwshCaptureAsync("Status.ps1", "-Json");
+            var raw = await RunPwshCaptureAsync();
             using var d = JsonDocument.Parse(raw);
             var r = d.RootElement;
             var mode = r.TryGetProperty("mode", out var me) ? me.GetString() ?? "UNKNOWN" : "UNKNOWN";
