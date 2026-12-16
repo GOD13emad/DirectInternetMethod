@@ -6,7 +6,7 @@ User must opt in explicitly. Physical default routes and Tailscale settings
 are NEVER modified. Root can restore DNS without ChatGPT or GUI connectivity.
 """
 from __future__ import annotations
-import argparse, fcntl, ipaddress, json, os, pathlib, re, shutil, socket
+import argparse, fcntl, ipaddress, json, os, pathlib, pwd, re, shutil, socket
 import subprocess, sys, tempfile, time, uuid, stat
 from contextlib import contextmanager
 from types import MappingProxyType
@@ -66,6 +66,19 @@ def call(*args, timeout=9, ok=True):
 
 def need(cond, reason):
     if not cond:raise RuntimeError(reason)
+
+def system_home_for_uid(uid):
+    # Root-only DNS operations must resolve the account's real home from NSS,
+    # never construct a path from --home or a saved session JSON string.
+    need(type(uid) is int and 0<uid<2147483647,"HOME_UID_INVALID")
+    try:account=pwd.getpwuid(uid)
+    except KeyError as exc:raise RuntimeError("HOME_UID_NOT_FOUND") from exc
+    h=pathlib.Path(account.pw_dir)
+    need(h.is_absolute() and str(h).startswith("/home/") and ".." not in h.parts,
+         "HOME_NSS_PATH_INVALID")
+    need(h.is_dir() and not h.is_symlink() and h.stat().st_uid==uid,
+         "HOME_NSS_OWNER_INVALID")
+    return h
 
 def require_root():
     need(os.geteuid()==0,"ROOT_REQUIRED")
@@ -274,10 +287,8 @@ def activate(uid:int,iface:str,home:str):
     require_root()
     need(type(uid)==int and 0<uid<2147483647,"INVALID_UID")
     need(IFACE_RE.fullmatch(iface),"INVALID_PHYSICAL_IFACE")
-    h=pathlib.Path(home)
-    need(h.is_dir() and not h.is_symlink() and str(h).startswith("/home/"),
-         "INVALID_USER_HOME")
-    need(h.stat().st_uid==uid,"HOME_UID_MISMATCH")
+    h=system_home_for_uid(uid)
+    need(type(home) is str and home==str(h),"HOME_ARGUMENT_NSS_MISMATCH")
     valid_optin(h,uid)
     split_tailscale_ready()
     tsdns=tailscale_dns_fingerprint()
@@ -343,7 +354,9 @@ def commit():
     s=read_state()
     need(s and s["phase"]=="ARMING","DNS_NOT_ARMED_BEFORE_COMMIT")
     uid=s["uid"]
-    path=pathlib.Path(s["home"])/".local/share/DirectInternetMethod/directmethod/state.json"
+    h=system_home_for_uid(uid)
+    need(s["home"]==str(h),"STATE_HOME_NSS_MISMATCH")
+    path=h/".local/share/DirectInternetMethod/directmethod/state.json"
     data=json.loads(path.read_text())
     need(data.get("tailscaleCoexistence") is True and
          data.get("dnsMode")=="system-preserved" and
@@ -397,9 +410,10 @@ def monitor():
             with action_lock_observe() as available:
                 if available:
                     reason=None
-                    statepath=(pathlib.Path(s["home"])/
-                               ".local/share/DirectInternetMethod/directmethod/state.json")
                     try:
+                        h=system_home_for_uid(s["uid"])
+                        need(s["home"]==str(h),"STATE_HOME_NSS_MISMATCH")
+                        statepath=h/".local/share/DirectInternetMethod/directmethod/state.json"
                         loaded=json.loads(statepath.read_text())
                         need(loaded.get("selectiveDns") is True and
                              int(loaded.get("nfqwsPid") or 0)>1,"ENGINE_GONE")
