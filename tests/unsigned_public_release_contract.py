@@ -200,7 +200,8 @@ def public_tag():
    "redistributionRights":"OWNER_REVIEW_REQUIRED","productFinal":"UNPROVEN"}
   if os.environ.get("RUNNER_TEMP"):
    path=pathlib.Path(tempfile.gettempdir())/"DIRECT_R394_PUBLIC_TAG_VERIFICATION.json"
-   with path.open("x",encoding="utf-8") as output:\n    output.write(json.dumps(final,indent=2)+"\n")
+   with path.open("x",encoding="utf-8") as output:
+    output.write(json.dumps(final,indent=2)+"\n")
   print("PASS_PUBLIC_UNSIGNED_RELEASE_FINAL_PROVENANCE: "+json.dumps(final,sort_keys=True))
 def main():
  p=argparse.ArgumentParser()
