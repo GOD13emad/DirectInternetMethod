@@ -20,6 +20,19 @@ def refuses(fn,reason):
         return True
     return False
 
+# The production root helper must use the Unix account database, not --home.
+with patch.object(m.pwd,"getpwuid",
+                  return_value=types.SimpleNamespace(pw_dir="/tmp")):
+ yes("NSS outside user-home tree rejected before disk access",
+     refuses(lambda:m.system_home_for_uid(1000),"HOME_NSS_PATH_INVALID"))
+yes("root UID is not an authorized user-home source",
+    refuses(lambda:m.system_home_for_uid(0),"HOME_UID_INVALID"))
+if os.getuid()>0:
+ real_home=pathlib.Path(__import__("pwd").getpwuid(os.getuid()).pw_dir)
+ if str(real_home).startswith("/home/"):
+  yes("native NSS home identity agrees with current real user",
+      m.system_home_for_uid(os.getuid())==real_home)
+
 yes("domain allowlist is exact",
     m.TARGETS==("youtube.com","googlevideo.com","ytimg.com","youtu.be"))
 yes("forwarder local-only and separate upstream",
