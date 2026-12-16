@@ -7,6 +7,7 @@ def txt(rel): return (W/rel).read_text(encoding="utf-8-sig")
 start,stop,recovery,status,iss=map(txt,["app/Start-Direct.ps1","app/Stop-Direct.ps1","app/Recovery.ps1","app/Status.ps1","installer/DirectInternetMethod.iss"])
 legacy_provider_guard=txt("app/SafeLegacyProviderRollback.ps1")
 gui=txt("gui/MainWindow.xaml.cs"); xaml=txt("gui/MainWindow.xaml")
+routergui=txt("gui/RouterGatewayClient.cs")
 svc=txt("service/Program.cs"); client=txt("gui/ServiceClient.cs"); updater=txt("gui/UpdateClient.cs")
 manifest=json.loads(txt("manifest.json")); ctrldcfg=txt("bin/ctrld/ctrld.toml"); hostlist=txt("bin/zapret/hosts.txt"); adult_fallback=txt("bin/zapret/adult-fallback-hosts.txt"); strong_override=txt("bin/zapret/strong-override-hosts.txt")
 payload_builder=(R/"tests"/"build_windows_152_payload.ps1").read_text(encoding="utf-8-sig")
@@ -54,6 +55,26 @@ check("status_fast_primitives", "Win32_SystemDriver" not in status and "Win32_Se
 check("ui_native_exe_hidden_status_backend", "bundledPwshPath" in gui and '"Privileged", "runtime", "pwsh", "pwsh.exe"' in gui and "CreateNoWindow = true" in gui and "UseShellExecute = false" in gui)
 check("ui_no_external_pwsh_dependency", 'ProcessStartInfo("pwsh.exe"' not in gui)
 check("ui_no_direct_runas", 'Verb = "runas"' not in gui)
+
+def trusted_gui_folder_roots(source,router_source):
+    # Lock the GUI to OS-owned known folder identities; no environment fallback.
+    return (all(token in source for token in (
+      'SHGetKnownFolderPath(ref folderId, 0, IntPtr.Zero, out native)',
+      'Marshal.FreeCoTaskMem(native)',
+      'ProgramData() => Resolve(new Guid("62ab5d82-fdc1-4dc3-a9dd-070d1d495d97"))',
+      'LocalAppData() => Resolve(new Guid("f1b32785-6fba-4fcf-9d55-7b8e7f157091"))',
+      'MachineKnownFolders.ProgramFiles()',
+    )) and source.count('MachineKnownFolders.ProgramData()')==8
+      and source.count('MachineKnownFolders.LocalAppData()')==1
+      and router_source.count('MachineKnownFolders.LocalAppData()')==1
+      and 'Environment.GetFolderPath(' not in source+router_source)
+
+check("gui_config_and_gateway_cache_os_native_known_folders",
+      trusted_gui_folder_roots(gui,routergui))
+check("gui_known_folder_no_environment_fallback_negative",
+      not trusted_gui_folder_roots(gui.replace('MachineKnownFolders.ProgramData()', 'Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData)',1),routergui)
+      and not trusted_gui_folder_roots(gui,routergui.replace('MachineKnownFolders.LocalAppData()', 'Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)',1)))
+
 check("ui_uses_service_client", 'ServiceClient.Send(action)' in gui)
 check("ui_waits_service_completion", "WaitForActionAsync" in gui and "action-status.json" in gui)
 check("ui_blocked_state", '"BLOCKED"' in gui and "Disconnect external VPN/tunnel to Start" in gui)
