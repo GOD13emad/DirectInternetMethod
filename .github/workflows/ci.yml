@@ -202,6 +202,12 @@ jobs:
       - name: Python syntax
         shell: pwsh
         run: python -m py_compile tests/windows_legacy_151_stage_finalize_contract.py tests/windows_contract_audit.py tests/windows_native_scm_stop_contract.py tests/build_windows_manifest.py tests/adult_coverage_data_audit.py tests/router_gateway_contract_audit.py tests/router_gateway_runtime_smoke.py tests/rejected_component_audit.py
+      - name: Fail closed on unsafe NetMon temporary-file replacement
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          python -B tests/test_fast_netmon_security.py
+          if($LASTEXITCODE -ne 0){throw 'NETMON_TEMP_OUTPUT_OWNERSHIP_REGRESSION'}
       - name: PowerShell syntax
         shell: pwsh
         run: |
