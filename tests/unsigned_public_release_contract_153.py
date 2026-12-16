@@ -311,7 +311,8 @@ def public_tag():
     "worldwideAuthWebsites":"UNPROVEN","ownerRightsReview":"EXTERNAL"}
   if os.environ.get("RUNNER_TEMP"):
    path=pathlib.Path(tempfile.gettempdir())/"DIRECT_R472_V153_PUBLIC_TAG_VERIFICATION.json"
-   with path.open("x",encoding="utf-8") as output:\n    output.write(json.dumps(result,indent=2)+"\n")
+   with path.open("x",encoding="utf-8") as output:
+    output.write(json.dumps(result,indent=2)+"\n")
   print("PASS_R472_EXACT_PUBLIC_RELEASE_V153_NATIVE_PROVENANCE: "+json.dumps(result,sort_keys=True))
 def main():
  parser=argparse.ArgumentParser()
