@@ -33,6 +33,8 @@ with TemporaryDirectory(prefix=".dim-r247-mock-",dir=R) as td:
  mod.CONF=conf;mod.STATE_DIR=state_dir;mod.STATE_FILE=state_dir/"session.json"
  mod.SELECTOR=P
  mod.require_root=lambda:None
+ # The disposable home is a deliberately isolated NSS test substitute.
+ mod.system_home_for_uid=lambda uid:user_home
  mod.valid_optin=lambda h,uid:True
  mod.split_tailscale_ready=lambda:True
  mod.tailscale_dns_fingerprint=lambda:"a"*64
@@ -70,10 +72,27 @@ with TemporaryDirectory(prefix=".dim-r247-mock-",dir=R) as td:
  mod.call=command
  with __import__("unittest.mock").mock.patch.object(mod.os,"geteuid",lambda:0):
   uid=os.getuid()
+  foreign_home=root/"foreign-owned-home"
+  foreign_home.mkdir()
+  try:mod.activate(uid,"enp1s0",str(foreign_home))
+  except RuntimeError as e:
+   passed("foreign owner home refused before DNS effects",
+          "HOME_ARGUMENT_NSS_MISMATCH" in str(e))
+  else:raise AssertionError("FOREIGN_HOME_ACCEPTED")
+  passed("no DNS or marker effect from untrusted home",
+         not actions and not state_dir.exists() and not conf.exists())
   result=mod.activate(uid,"enp1s0",str(user_home))
   passed("activate arms monitored selective DNS",result["state"]=="ARMED")
   st=mod.read_state()
   passed("session state root marker created and ARMING",st["phase"]=="ARMING")
+  forged=dict(st);forged["home"]=str(foreign_home)
+  mod.STATE_FILE.write_text(json.dumps(forged))
+  try:mod.commit()
+  except RuntimeError as e:
+   passed("stored foreign home cannot redirect privileged commit read",
+          "STATE_HOME_NSS_MISMATCH" in str(e))
+  else:raise AssertionError("FORGED_SESSION_HOME_ACCEPTED")
+  mod.STATE_FILE.write_text(json.dumps(st))
   passed("forwarder started",services[st["dnsUnit"]]=="active")
   passed("independent monitor started",services[st["monitorUnit"]]=="active")
   passed("independent repeating backstop timer started",

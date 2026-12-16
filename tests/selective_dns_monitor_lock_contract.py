@@ -15,9 +15,9 @@ def yes(name,ok):
     tests+=1
     print("PASS",name)
 old={name:getattr(mod,name) for name in
-     ("require_root","read_state","action_lock_observe","rollback","call")}
+     ("require_root","read_state","action_lock_observe","rollback","call","system_home_for_uid")}
 try:
-    for case in ("ACTIVE_ENGINE_MISSING","ARMING_EXPIRED","ACTIVE_FOREIGN_DNS"):
+    for case in ("ACTIVE_ENGINE_MISSING","ARMING_EXPIRED","ACTIVE_FOREIGN_DNS","ACTIVE_FOREIGN_HOME"):
         with tempfile.TemporaryDirectory(prefix="dim-r247-monitor-") as tmp:
             home=pathlib.Path(tmp)
             app=home/".local/share/DirectInternetMethod/directmethod"
@@ -26,9 +26,11 @@ try:
             active=case!="ARMING_EXPIRED"
             state={"schema":1,"home":str(home),"phase":"ACTIVE" if active else "ARMING",
                    "started":0,"uid":1000,"interface":"enp1s0"}
+            if case=="ACTIVE_FOREIGN_HOME":state["home"]=str(home/"foreign-home")
             events=[]
             busy={"value":False}
             mod.require_root=lambda:None
+            mod.system_home_for_uid=lambda uid:home
             mod.read_state=lambda:state
             @contextmanager
             def flock():
