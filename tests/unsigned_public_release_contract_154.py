@@ -164,6 +164,13 @@ def sums_gate(raw):
  must(len(lines)==2,"SUMS_EXACT_TWO_ROWS")
  for file in (WIN,LINUX):
   must(EXPECTED[file][0]+"  "+file in lines,"SUMS_ASSET_MISSING_"+file)
+def public_receipt_root():
+ # stdlib tempfile selects an existing writable OS temp root. Never use an
+ # externally supplied RUNNER_TEMP pathname to form the release proof path.
+ parent=pathlib.Path(tempfile.gettempdir())
+ must(parent.is_absolute() and parent.is_dir(),"TRUSTED_TEMP_ROOT_UNAVAILABLE")
+ return parent/"DIM_R492_PUBLIC_TAG"
+
 def public_command_allowlist_fixtures():
  from unittest.mock import patch
  with patch.object(subprocess,"run",return_value=subprocess.CompletedProcess([],0,"MOCK_ACCEPTED","")) as mocked:
@@ -194,6 +201,14 @@ def public_command_allowlist_fixtures():
   must(mocked.call_count==4,"PUBLIC_VERIFY_REJECTED_COMMAND_SPAWNED")
 
 def fixtures():
+ # The runner-only environment variable must not select another filesystem
+ # target, even though the native temp root remains under OS/Python control.
+ from unittest.mock import patch
+ selected=tempfile.gettempdir()
+ with patch.object(tempfile,"gettempdir",return_value=selected):
+  with patch.dict(os.environ,{"RUNNER_TEMP":"/untrusted/synthetic/path"}):
+   must(public_receipt_root()==pathlib.Path(selected)/"DIM_R492_PUBLIC_TAG",
+        "RELEASE_TEMP_ROOT_ENV_INJECTION")
  public_command_allowlist_fixtures()
  meta={"schema":1,"status":"PASS_EXACT_NATIVE_FOUR_HOSTED_V154",
        "version":VERSION,"tag":TAG,"productCommit":PRODUCT,"tagCommit":"a"*40,
@@ -297,7 +312,7 @@ def public_tag():
  source_run=api("repos/"+REPO+"/actions/runs/"+str(SOURCE_CI))
  must(source_run.get("head_sha")==PRODUCT and source_run.get("status")=="completed" and
       source_run.get("conclusion")=="success","PRODUCT_SOURCE_CI_NOT_PASS")
- output=pathlib.Path(os.environ["RUNNER_TEMP"])/"DIM_R492_PUBLIC_TAG"
+ output=public_receipt_root()
  must(not output.exists(),"PUBLIC_RECEIPT_REENTRY")
  output.mkdir(mode=0o700)
  try:
