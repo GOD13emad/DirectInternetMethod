@@ -304,6 +304,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GITHUB_TOKEN: ${{ github.token }}
+          # Python tempfile.gettempdir() must match the artifact collection root.
+          TMPDIR: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         run: |
           $ErrorActionPreference='Stop'
           if($env:GITHUB_REF -eq 'refs/tags/v1.5.4'){
